@@ -112,11 +112,13 @@
         <label>Вид <select class="graph-mode"><option value="network">Цепочки вызовов</option><option value="local">Прямые связи</option><option value="all">Весь граф</option></select></label>
         <label>Глубина <select class="graph-depth"><option>1</option><option selected>2</option><option>3</option><option>4</option><option>6</option></select></label>
         <label><input type="checkbox" class="graph-apis" checked> Внешние API</label>
+        <label><input type="checkbox" class="graph-suspicious"> Только подозрительные узлы</label>
+        <button type="button" class="graph-collapse" hidden>Свернуть все окружения</button>
         <label>Поиск <input type="search" class="graph-search" placeholder="Функция или RVA"></label>
       </div>
       <div class="graph-search-results" hidden></div>
       <p class="graph-stats" aria-live="polite"></p>
-      <p class="graph-hint">Стрелка: вызывающая функция → цель. Нажмите на ребро для адресов вызовов, на узел — для кода и перехода к его связям. Расстояние считается по входящим и исходящим связям; порядок исполнения не установлен.</p>
+      <p class="graph-hint">Стрелка: вызывающая функция → цель. Нажмите на ребро для адресов вызовов, на узел — для кода и перехода к его связям. Фильтр собирает подозрительные функции из всего графа; «Развернуть окружение» в карточке добавляет связи на выбранную глубину. Расстояние считается по входящим и исходящим связям; порядок исполнения не установлен.</p>
       <div class="graph-tools">
         <span class="graph-key"><i class="suspicious"></i>Функция с признаком</span>
         <span class="graph-key"><i class="context"></i>Связанная функция</span>

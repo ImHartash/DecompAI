@@ -342,8 +342,11 @@ python3 scripts/generate_limits.py --check
 | `function selectCallGraph(graph, root, depth, includeApis, whole = false, limit = 120) {` | встроенный предел | [L5](../decompai/web/call-graph.js#L5) |
 | `edges: visibleEdges.slice(0, 400), totalNodes: levels.size,` | встроенный предел | [L32](../decompai/web/call-graph.js#L32) |
 | `omittedEdges: visibleEdges.length > 400};` | встроенный предел | [L33](../decompai/web/call-graph.js#L33) |
-| `const short = text => text.length > 27 ? text.slice(0, 26) + "…" : text;` | встроенный предел | [L134](../decompai/web/call-graph.js#L134) |
-| `for (const node of matches.slice(0, 20)) {` | встроенный предел | [L265](../decompai/web/call-graph.js#L265) |
-| `if (matches.length > 20) results.append(element("span", "Показаны первые 20 результатов; уточните запрос."));` | встроенный предел | [L270](../decompai/web/call-graph.js#L270) |
-| `const size = Math.max(300, Math.min(3000, old * factor));` | встроенный предел | [L277](../decompai/web/call-graph.js#L277) |
-| `canvas.setAttribute("width", Math.min(viewport.clientWidth, 480 * box.width / box.height));` | встроенный предел | [L289](../decompai/web/call-graph.js#L289) |
+| `function selectSuspiciousCallGraph(graph, root, depth, includeApis, expanded = new Set(), limit = 120) {` | встроенный предел | [L38](../decompai/web/call-graph.js#L38) |
+| `edges: visibleEdges.slice(0, 400), totalNodes: levels.size,` | встроенный предел | [L70](../decompai/web/call-graph.js#L70) |
+| `totalSuspicious: seeds.length, omittedEdges: visibleEdges.length > 400};` | встроенный предел | [L71](../decompai/web/call-graph.js#L71) |
+| `const short = text => text.length > 27 ? text.slice(0, 26) + "…" : text;` | встроенный предел | [L201](../decompai/web/call-graph.js#L201) |
+| `for (const node of matches.slice(0, 20)) {` | встроенный предел | [L346](../decompai/web/call-graph.js#L346) |
+| `if (matches.length > 20) results.append(element("span", "Показаны первые 20 результатов; уточните запрос."));` | встроенный предел | [L351](../decompai/web/call-graph.js#L351) |
+| `const size = Math.max(300, Math.min(3000, old * factor));` | встроенный предел | [L368](../decompai/web/call-graph.js#L368) |
+| `canvas.setAttribute("width", Math.min(viewport.clientWidth, 480 * box.width / box.height));` | встроенный предел | [L380](../decompai/web/call-graph.js#L380) |

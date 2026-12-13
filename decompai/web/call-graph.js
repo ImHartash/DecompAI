@@ -33,6 +33,43 @@ function selectCallGraph(graph, root, depth, includeApis, whole = false, limit =
     omittedEdges: visibleEdges.length > 400};
 }
 
+// Select suspicious functions across all components before applying display caps.
+// Context is opt-in per function; shared APIs remain leaves, never bridges.
+function selectSuspiciousCallGraph(graph, root, depth, includeApis, expanded = new Set(), limit = 120) {
+  const nodes = new Map(graph.nodes.filter(n => includeApis || n.kind !== "api").map(n => [n.id, n]));
+  const seeds = [...nodes.values()].filter(n => n.kind === "suspicious");
+  const edges = graph.edges.filter(e => nodes.has(e.source) && nodes.has(e.target));
+  const adjacent = new Map([...nodes.keys()].map(id => [id, []]));
+  for (const edge of edges) {
+    adjacent.get(edge.source).push(edge.target);
+    adjacent.get(edge.target).push(edge.source);
+  }
+  const levels = new Map(seeds.map(n => [n.id, 0]));
+  const selectedContext = [];
+  for (const seed of seeds.filter(n => expanded.has(n.id))) {
+    const distances = new Map([[seed.id, 0]]), queue = [seed.id];
+    for (let i = 0; i < queue.length; i++) {
+      const id = queue[i], level = distances.get(id);
+      if (level >= depth || nodes.get(id).kind === "api") continue;
+      for (const next of adjacent.get(id)) {
+        if (distances.has(next)) continue;
+        distances.set(next, level + 1);
+        queue.push(next);
+      }
+    }
+    for (const [id, level] of distances) {
+      levels.set(id, Math.min(levels.get(id) ?? Infinity, level));
+      if (seed.id === root) selectedContext.push(id);
+    }
+  }
+  // Keep the selected function and its requested context visible even in a large report.
+  const order = new Set([...(levels.has(root) ? [root] : []), ...selectedContext, ...levels.keys()]);
+  const selected = [...order].slice(0, limit), visible = new Set(selected);
+  const visibleEdges = edges.filter(e => visible.has(e.source) && visible.has(e.target));
+  return {nodes: selected.map(id => nodes.get(id)), levels,
+    edges: visibleEdges.slice(0, 400), totalNodes: levels.size,
+    totalSuspicious: seeds.length, omittedEdges: visibleEdges.length > 400};
+}
 
 
 function renderCallGraph(parent, deep, findings) {
@@ -68,8 +105,18 @@ function renderCallGraph(parent, deep, findings) {
   const rules = new Map(findings.map(f => [f.id, f]));
   const picker = get(".graph-picker select");
   const mode = get(".graph-mode"), depth = get(".graph-depth"), apis = get(".graph-apis");
+  const suspiciousOnly = get(".graph-suspicious"), collapse = get(".graph-collapse");
+  const expanded = new Set();
+  let unfilteredRoot;
   const stats = get(".graph-stats");
-  for (const node of roots) picker.add(new Option((node.kind === "suspicious" ? "● " : "") + node.name + " · RVA " + hex(node.rva), node.id));
+  const availableRoots = () => roots.filter(n => !suspiciousOnly.checked || n.kind === "suspicious");
+  function populatePicker(preferred) {
+    picker.replaceChildren();
+    for (const node of availableRoots()) picker.add(new Option((node.kind === "suspicious" ? "● " : "") + node.name + " · RVA " + hex(node.rva), node.id));
+    if (availableRoots().some(n => n.id === preferred)) picker.value = preferred;
+    picker.disabled = !picker.options.length;
+  }
+  populatePicker();
   const canvas = get(".graph-canvas");
   const drawing = get(".graph-drawing");
   const viewport = get(".graph-viewport");
@@ -120,9 +167,29 @@ function renderCallGraph(parent, deep, findings) {
       };
       inspector.append(link);
     }
-    if (node.kind !== "api" && node.id !== picker.value) {
+    if (suspiciousOnly.checked && node.kind === "suspicious") {
+      const link = element("button", expanded.has(node.id) ? "Свернуть окружение" : "Развернуть окружение", "proof-link graph-expand");
+      link.setAttribute("aria-expanded", String(expanded.has(node.id)));
+      link.onclick = () => {
+        if (expanded.has(node.id)) expanded.delete(node.id); else expanded.add(node.id);
+        picker.value = node.id;
+        draw();
+        inspector.querySelector(".graph-expand")?.focus();
+      };
+      inspector.append(link);
+    }
+    if (node.kind !== "api" && (node.id !== picker.value || suspiciousOnly.checked)) {
       const link = element("button", "Показать связи функции →", "proof-link");
-      link.onclick = () => { picker.value = node.id; picker.onchange(); picker.focus(); };
+      link.onclick = () => {
+        if (suspiciousOnly.checked) {
+          suspiciousOnly.checked = false;
+          expanded.clear();
+          populatePicker(node.id);
+          refreshSearch();
+          mode.value = "network";
+        }
+        picker.value = node.id; picker.onchange(); picker.focus();
+      };
       inspector.append(link);
     }
     mountFunctionRequest(inspector, node);
@@ -201,9 +268,17 @@ function renderCallGraph(parent, deep, findings) {
   }
 
   function drawNetwork() {
-    const view = selectCallGraph(graph, picker.value, Number(depth.value), apis.checked, mode.value === "all");
+    const view = suspiciousOnly.checked
+      ? selectSuspiciousCallGraph(graph, picker.value, Number(depth.value), apis.checked, expanded)
+      : selectCallGraph(graph, picker.value, Number(depth.value), apis.checked, mode.value === "all");
     drawing.replaceChildren();
     pages.hidden = true;
+    viewport.hidden = inspector.hidden = !view.nodes.length;
+    if (!view.nodes.length) {
+      inspector.replaceChildren();
+      stats.textContent = "В этом графе нет подозрительных узлов. Отключите фильтр, чтобы посмотреть восстановленные вызовы.";
+      return;
+    }
     const columns = new Map(), positions = new Map();
     for (const node of view.nodes) {
       const level = view.levels.get(node.id);
@@ -214,8 +289,8 @@ function renderCallGraph(parent, deep, findings) {
     const height = rows * 84 + 70;
     const width = Math.max(600, columns.size * 310 + 60);
     canvas.setAttribute("viewBox", `0 0 ${width} ${height}`);
-    for (const [level, list] of columns) {
-      const x = 30 + level * 310;
+    for (const [column, [level, list]] of [...columns].sort((a, b) => a[0] - b[0]).entries()) {
+      const x = 30 + column * 310;
       drawing.append(svg("text", {x, y: 22, class: "graph-column"}, "Расстояние · " + level));
       list.forEach((node, i) => positions.set(node.id, {x, y: 45 + (i + (rows - list.length) / 2) * 84}));
     }
@@ -245,19 +320,25 @@ function renderCallGraph(parent, deep, findings) {
       if (node.id === picker.value) rootCard = card;
     }
     inspect(nodes.get(picker.value), null, rootCard);
-    stats.textContent = `Показано узлов: ${view.nodes.length} из ${view.totalNodes}; рёбер: ${view.edges.length}. `
+    stats.textContent = (suspiciousOnly.checked
+      ? `Подозрительных функций: ${view.totalSuspicious}. Развёрнуто окружений: ${expanded.size} (глубина ${depth.value}). ` : "")
+      + `Показано узлов: ${view.nodes.length} из ${view.totalNodes}; рёбер: ${view.edges.length}. `
       + `В отчёте: ${graph.nodes.length} узлов, ${graph.edges.length} рёбер.`
       + (view.totalNodes > view.nodes.length || view.omittedEdges ? " Достигнут лимит отображения (120 узлов / 400 рёбер); выберите функцию или уменьшите глубину." : "")
       + (deep.unresolved_calls ? " Неразрешённых вызовов: " + deep.unresolved_calls + "." : "");
   }
   function draw() {
-    depth.disabled = mode.value !== "network";
-    if (mode.value === "local") drawLocal(); else drawNetwork();
+    mode.disabled = suspiciousOnly.checked;
+    depth.disabled = !suspiciousOnly.checked && mode.value !== "network";
+    collapse.hidden = !suspiciousOnly.checked;
+    collapse.disabled = !expanded.size;
+    viewport.hidden = inspector.hidden = false;
+    if (!suspiciousOnly.checked && mode.value === "local") drawLocal(); else drawNetwork();
   }
   for (const control of [mode, depth, apis]) control.onchange = () => { page = 0; draw(); };
-  get(".graph-search").oninput = event => {
-    const query = event.target.value.trim().toLowerCase();
-    const matches = roots.filter(n => (n.name + " " + hex(n.rva)).toLowerCase().includes(query));
+  function refreshSearch() {
+    const query = get(".graph-search").value.trim().toLowerCase();
+    const matches = availableRoots().filter(n => (n.name + " " + hex(n.rva)).toLowerCase().includes(query));
     const results = get(".graph-search-results");
     results.replaceChildren();
     results.hidden = !query;
@@ -268,7 +349,17 @@ function renderCallGraph(parent, deep, findings) {
       results.append(button);
     }
     if (matches.length > 20) results.append(element("span", "Показаны первые 20 результатов; уточните запрос."));
+  }
+  get(".graph-search").oninput = refreshSearch;
+  suspiciousOnly.onchange = () => {
+    if (suspiciousOnly.checked) unfilteredRoot = picker.value;
+    else expanded.clear();
+    populatePicker(suspiciousOnly.checked ? picker.value : unfilteredRoot);
+    refreshSearch();
+    page = 0;
+    draw();
   };
+  collapse.onclick = () => { expanded.clear(); draw(); };
   picker.onchange = () => { page = 0; draw(); };
   get(".page-prev").onclick = () => { page--; draw(); };
   get(".page-next").onclick = () => { page++; draw(); };
