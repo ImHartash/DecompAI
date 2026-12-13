@@ -13,6 +13,7 @@ from .sandbox.emulator import check_environment
 from .static_analysis.supervisor import MAX_BYTES
 from .ghidra import availability
 from .ghidra.functions import decompile, load_request
+from .ghidra.projects import ProjectSession
 
 WEB = Path(__file__).with_name("web")
 ASSETS = {
@@ -37,10 +38,20 @@ def sandbox_mime(name):
 
 
 class LocalServer(ThreadingHTTPServer):
-    def __init__(self, port, out):
+    def __init__(self, port, out, *, reuse_ghidra_project=False):
+        self.ghidra_session = ProjectSession() if reuse_ghidra_project else None
         super().__init__(("127.0.0.1", port), Handler)
         self.out = out.resolve()
         self.analysis_slot = threading.BoundedSemaphore(1)
+
+    def service_actions(self):
+        if self.ghidra_session:
+            self.ghidra_session.expire()
+
+    def server_close(self):
+        super().server_close()
+        if self.ghidra_session:
+            self.ghidra_session.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -164,10 +175,12 @@ class Handler(BaseHTTPRequestHandler):
                     # overwrite function code saved by an earlier request.
                     original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
                                                  self.headers.get("X-Function-RVA", ""))
-                    report = decompile(path, original, rva, Path(tmp), self.server.out)
+                    report = decompile(path, original, rva, Path(tmp), self.server.out,
+                                       ghidra_session=self.server.ghidra_session)
                 else:
                     report, _ = analyze(path, self.server.out, display_name=filename,
-                                        deep=mode == "deep", sandbox=sandbox == "1")
+                                        deep=mode == "deep", sandbox=sandbox == "1",
+                                        ghidra_session=self.server.ghidra_session)
         except ValueError as exc:
             return self.error(400, str(exc))
         except OSError:
@@ -180,8 +193,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, json.dumps(report, ensure_ascii=False).encode())
 
 
-def serve(port, out, open_browser=True):
-    with LocalServer(port, out) as server:
+def serve(port, out, open_browser=True, *, reuse_ghidra_project=False):
+    with LocalServer(port, out, reuse_ghidra_project=reuse_ghidra_project) as server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"DecompAI · {url}  (Ctrl+C для остановки)", flush=True)
         if open_browser:

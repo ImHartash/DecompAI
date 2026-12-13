@@ -83,7 +83,7 @@ def _run_emulation(sample, out, report):
 
 
 def analyze(path, out, static_only=False, trace_path=None, *, display_name=None, deep=False,
-            sandbox=False):
+            sandbox=False, ghidra_session=None):
     run_id = uuid.uuid4().hex
     report = dict(schema_version=1, run_id=run_id, filename=display_name or path.name,
                   sha256=None, size=None, pe={}, warnings=[], limits=[],
@@ -118,7 +118,7 @@ def analyze(path, out, static_only=False, trace_path=None, *, display_name=None,
             report["input_reason"] = str(exc)
             print("Статический анализ: " + safe(exc), file=sys.stderr)
             report["stages"]["static"] = "failed"
-        ghidra.analyze(sample, report, directory, requested=deep)
+        ghidra.analyze(sample, report, directory, requested=deep, session=ghidra_session)
         call_graph.annotate(report, version=heuristics.VERSION)
         if sandbox:
             report["sandbox"] = _run_emulation(sample, out, report)

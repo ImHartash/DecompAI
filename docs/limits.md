@@ -56,10 +56,10 @@ python3 scripts/generate_limits.py --check
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `MAX_RESULT` | 8388608 | [L14](../decompai/ghidra/__init__.py#L14) |
-| `env["GHIDRA_HEADLESS_MAXMEM"] = "1024M"` | настройка ресурса | [L97](../decompai/ghidra/__init__.py#L97) |
-| `"-analysisTimeoutPerFile", "50", "-max-cpu", "2", "-deleteProject"]` | настройка ресурса | [L108](../decompai/ghidra/__init__.py#L108) |
-| `max(0, log.stat().st_size - 16384)` | ограничение диапазона | [L132](../decompai/ghidra/__init__.py#L132) |
+| `MAX_RESULT` | 8388608 | [L16](../decompai/ghidra/__init__.py#L16) |
+| `"-loader-libraryLoadDepth", "0", "-analysisTimeoutPerFile", "50"])` | настройка ресурса | [L65](../decompai/ghidra/__init__.py#L65) |
+| `env["GHIDRA_HEADLESS_MAXMEM"] = "1024M"` | настройка ресурса | [L180](../decompai/ghidra/__init__.py#L180) |
+| `max(0, log.stat().st_size - 16384)` | ограничение диапазона | [L192](../decompai/ghidra/__init__.py#L192) |
 
 ## decompai/ghidra/process.py
 
@@ -70,23 +70,30 @@ python3 scripts/generate_limits.py --check
 | `MAX_LOG` | 1048576 | [L12](../decompai/ghidra/process.py#L12) |
 | `timeout=5` | встроенный предел | [L33](../decompai/ghidra/process.py#L33) |
 
+## decompai/ghidra/projects.py
+
+| Параметр / выражение | Значение | Источник |
+|---|---|---|
+| `IDLE_SECONDS` | 900 | [L12](../decompai/ghidra/projects.py#L12) |
+| `MAX_PROJECT_BYTES` | 268435456 | [L13](../decompai/ghidra/projects.py#L13) |
+
 ## decompai/ghidra/scripts/DecompAIExport.java
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
 | `private String bounded(String s) { return s == null ? "" : s.substring(0, Math.min(s.length(), 512)); }` | встроенный предел | [L18](../decompai/ghidra/scripts/DecompAIExport.java#L18) |
-| `if (functions.size() >= 20000) {` | встроенный предел | [L40](../decompai/ghidra/scripts/DecompAIExport.java#L40) |
-| `while (insns.hasNext() && instructions < 100000 && calls < 20000) {` | встроенный предел | [L54](../decompai/ghidra/scripts/DecompAIExport.java#L54) |
-| `if (calls >= 20000) break;` | встроенный предел | [L62](../decompai/ghidra/scripts/DecompAIExport.java#L62) |
-| `if (instructions >= 100000 &#124;&#124; calls >= 20000) limits.add("Проверка кода достигла лимита инструкций или ссылок вызовов.");` | встроенный предел | [L85](../decompai/ghidra/scripts/DecompAIExport.java#L85) |
+| `if (functions.size() >= 20000) {` | встроенный предел | [L43](../decompai/ghidra/scripts/DecompAIExport.java#L43) |
+| `while (insns.hasNext() && instructions < 100000 && calls < 20000) {` | встроенный предел | [L57](../decompai/ghidra/scripts/DecompAIExport.java#L57) |
+| `if (calls >= 20000) break;` | встроенный предел | [L65](../decompai/ghidra/scripts/DecompAIExport.java#L65) |
+| `if (instructions >= 100000 &#124;&#124; calls >= 20000) limits.add("Проверка кода достигла лимита инструкций или ссылок вызовов.");` | встроенный предел | [L88](../decompai/ghidra/scripts/DecompAIExport.java#L88) |
 
 ## decompai/ghidra/scripts/DecompAIFunction.java
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `while (instructions.hasNext() && assembly.size() < 4096) {` | встроенный предел | [L44](../decompai/ghidra/scripts/DecompAIFunction.java#L44) |
-| `DecompileResults decomp = decompiler.decompileFunction(fn, 15, monitor);` | встроенный предел | [L61](../decompai/ghidra/scripts/DecompAIFunction.java#L61) |
-| `row.addProperty("decompiled", code.substring(0, Math.min(64000, code.length())));` | встроенный предел | [L64](../decompai/ghidra/scripts/DecompAIFunction.java#L64) |
+| `while (instructions.hasNext() && assembly.size() < 4096) {` | встроенный предел | [L47](../decompai/ghidra/scripts/DecompAIFunction.java#L47) |
+| `DecompileResults decomp = decompiler.decompileFunction(fn, 15, monitor);` | встроенный предел | [L64](../decompai/ghidra/scripts/DecompAIFunction.java#L64) |
+| `row.addProperty("decompiled", code.substring(0, Math.min(64000, code.length())));` | встроенный предел | [L67](../decompai/ghidra/scripts/DecompAIFunction.java#L67) |
 
 ## decompai/heuristics.py
 
@@ -321,8 +328,8 @@ python3 scripts/generate_limits.py --check
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `len(filename) > 255` | встроенный предел | [L147](../decompai/ui.py#L147) |
-| `min(remaining, 256 * 1024)` | ограничение диапазона | [L157](../decompai/ui.py#L157) |
+| `len(filename) > 255` | встроенный предел | [L158](../decompai/ui.py#L158) |
+| `min(remaining, 256 * 1024)` | ограничение диапазона | [L168](../decompai/ui.py#L168) |
 
 ## decompai/web/app.js
 

@@ -22,7 +22,7 @@ def load_request(out, run_id, address):
     return report, rva
 
 
-def decompile(upload, report, rva, directory, out):
+def decompile(upload, report, rva, directory, out, *, ghidra_session=None):
     sample = directory / "sample.bin"
     digest, _ = snapshot(upload, sample)
     if digest != report["sha256"]:
@@ -31,8 +31,8 @@ def decompile(upload, report, rva, directory, out):
     cached = details.get(str(rva))
     if cached and cached.get("status") == "completed":
         return cached
-    partial = dict(sha256=digest, pe=report["pe"], stages={}, warnings=[], limits=[])
-    analyze(sample, partial, directory, requested=True, function_rva=rva)
+    partial = dict(run_id=report["run_id"], sha256=digest, pe=report["pe"], stages={}, warnings=[], limits=[])
+    analyze(sample, partial, directory, requested=True, function_rva=rva, session=ghidra_session)
     result = partial["ghidra"]
     # Keep supplemental code separate: a user request does not re-score the sample
     # or replace the original call graph and its coverage counters.

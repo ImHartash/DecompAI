@@ -4,11 +4,13 @@ import json
 import os
 import subprocess
 import time
+from contextlib import nullcontext
 from pathlib import Path
 
 import psutil
 
-from .process import supervise
+from .process import SECONDS, supervise
+from .projects import Project
 from ..database import ghidra_cache
 
 MAX_RESULT = 8 * 1024 ** 2
@@ -53,7 +55,91 @@ def analyzer_key(version):
     return digest.hexdigest()
 
 
-def analyze(sample, report, directory, requested=False, *, function_rva=None):
+def _command(home, project, sample, output, rva, retain):
+    command = [str(headless_launcher(home)), str(project.path), "analysis"]
+    if project.reused:
+        command.extend(["-process", sample.name, "-noanalysis", "-readOnly"])
+    else:
+        command.extend(["-import", str(sample), "-preScript", "DecompAIConfigure.java",
+                        "-loader-loadLibraries", "false", "-loader-linkExistingProjectLibraries", "false",
+                        "-loader-libraryLoadDepth", "0", "-analysisTimeoutPerFile", "50"])
+        if not retain:
+            command.append("-deleteProject")
+    command.extend(["-max-cpu", "2", "-scriptPath", str(SCRIPTS), "-postScript"])
+    if rva is None:
+        command.extend(["DecompAIExport.java", str(output)])
+    else:
+        command.extend(["DecompAIFunction.java", str(output), hex(rva)])
+    return command
+
+
+def _read_export(output, digest, rva, state, reason):
+    if not output.is_file():
+        return dict(status=state if state != "completed" else "failed",
+                    reason=reason or "Ghidra не создала отчёт разбора.")
+    if output.stat().st_size > MAX_RESULT:
+        return dict(status="limit", reason="Отчёт Ghidra превышает лимит 8 МиБ.")
+    data = json.loads(output.read_text(encoding="utf-8"))
+    if data.get("sample_sha256") != digest:
+        raise ValueError("SHA-256 результата Ghidra не совпал со снимком файла.")
+    if rva is not None:
+        functions = data.get("functions", [])
+        if (data.get("requested_rva") != rva or any(fn.get("rva") != rva for fn in functions)
+                or (not data.get("error") and len(functions) != 1)):
+            raise ValueError("RVA результата Ghidra не совпал с запрошенной функцией.")
+    data["process_completed"] = state == "completed"
+    complete = data["process_completed"] and data.get("export_complete") and not data.get("limits")
+    data["status"] = "completed" if complete else "partial"
+    data["reason"] = reason or ("Статический разбор Ghidra завершён." if complete
+                                else "Ghidra вернула частичный результат; см. ограничения.")
+    if data.get("error"):
+        data.update(status="failed", reason=data["error"])
+    return data
+
+
+def _run_headless(home, env, sample, directory, identity, rva, session):
+    output = directory / "ghidra.json"
+    log = directory / "ghidra.log"
+    _, digest, _ = identity
+    deadline = time.monotonic() + SECONDS
+    # A missing or unreadable saved program gets one fresh import within the same time budget.
+    for attempt in range(2):
+        if session is None:
+            path = directory / "ghidra-project"
+            path.mkdir(mode=0o700)
+            workspace = nullcontext(Project(path))
+        else:
+            workspace = session.open(identity)
+        with workspace as current:
+            output.unlink(missing_ok=True)
+            command = _command(home, current, sample, output, rva, session is not None)
+            if attempt:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    return dict(status="timeout", reason="Достигнут лимит времени Ghidra."), False
+                state, reason = supervise(command, directory, env, log, timeout=remaining)
+            else:
+                state, reason = supervise(command, directory, env, log)
+            can_retry = current.reused and attempt == 0 and state in ("completed", "failed")
+            if can_retry and not output.is_file():
+                continue
+            try:
+                data = _read_export(output, digest, rva, state, reason)
+            except (OSError, ValueError, TypeError, AttributeError):
+                if can_retry:
+                    continue
+                raise
+            if session is not None and not data.get("analysis_timed_out"):
+                if rva is None:
+                    current.keep = ghidra_cache.valid(data, digest, None)
+                else:
+                    # Truncated ASM/C does not invalidate completed auto-analysis.
+                    current.keep = (state == "completed" and data.get("export_complete") is True
+                                    and not data.get("error"))
+            return data, current.reused
+
+
+def analyze(sample, report, directory, requested=False, *, function_rva=None, session=None):
     if function_rva is not None and (type(function_rva) is not int or not 0 <= function_rva <= 0xffffffff):
         raise ValueError("RVA должен быть 32-битным неотрицательным числом.")
     result = dict(status="skipped", reason="Углублённый анализ не запрошен.", functions=[], limits=[])
@@ -85,9 +171,6 @@ def analyze(sample, report, directory, requested=False, *, function_rva=None):
             if result["status"] != "completed":
                 report["warnings"].append("Ghidra: " + result["reason"])
             return
-        project = directory / "ghidra-project"
-        project.mkdir(mode=0o700)
-        output = directory / "ghidra.json"
         log = directory / "ghidra.log"
         env = os.environ.copy()
         # Override inherited JVM injection flags and cap the heap for this child.
@@ -98,34 +181,11 @@ def analyze(sample, report, directory, requested=False, *, function_rva=None):
         if java:
             env["JAVA_HOME"] = str(java)
             env["PATH"] = str(Path(java) / "bin") + os.pathsep + env.get("PATH", "")
-        script = "DecompAIExport.java" if function_rva is None else "DecompAIFunction.java"
-        script_args = [str(output)] if function_rva is None else [str(output), hex(function_rva)]
-        command = [str(headless_launcher(home)), str(project), "analysis",
-                   "-import", str(sample), "-scriptPath", str(SCRIPTS),
-                   "-preScript", "DecompAIConfigure.java", "-postScript", script, *script_args,
-                   "-loader-loadLibraries", "false", "-loader-linkExistingProjectLibraries", "false",
-                   "-loader-libraryLoadDepth", "0",
-                   "-analysisTimeoutPerFile", "50", "-max-cpu", "2", "-deleteProject"]
-        state, reason = supervise(command, directory, env, log)
-        if output.is_file() and output.stat().st_size > MAX_RESULT:
-            result.update(status="limit", reason="Отчёт Ghidra превышает лимит 8 МиБ.")
-        elif output.is_file():
-            data = json.loads(output.read_text(encoding="utf-8"))
-            if data.get("sample_sha256") != report["sha256"]:
-                raise ValueError("SHA-256 результата Ghidra не совпал со снимком файла.")
-            if function_rva is not None and (data.get("requested_rva") != function_rva or any(
-                    fn.get("rva") != function_rva for fn in data.get("functions", []))):
-                raise ValueError("RVA результата Ghidra не совпал с запрошенной функцией.")
-            result.update(data)
-            result["process_completed"] = state == "completed"
-            result["status"] = "completed" if state == "completed" and data.get("export_complete") and not data.get("limits") else "partial"
-            result["reason"] = reason or ("Статический разбор Ghidra завершён." if result["status"] == "completed"
-                                           else "Ghidra вернула частичный результат; см. ограничения.")
-            if data.get("error"):
-                result.update(status="failed", reason=data["error"])
-        else:
-            result.update(status=state if state != "completed" else "failed",
-                          reason=reason or "Ghidra не создала отчёт разбора.")
+        identity = (report["run_id"] if session else None, report["sha256"], key)
+        data, reused = _run_headless(home, env, sample, directory, identity, function_rva, session)
+        result.update(data)
+        if session is not None:
+            result["cache"]["project_reused"] = reused
         if result["status"] != "completed":
             report["warnings"].append("Ghidra: " + result["reason"])
             with log.open("rb") as stream:

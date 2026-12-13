@@ -39,7 +39,7 @@ python3.12 -m venv .venv
 ## Дополнительные компоненты
 
 - [PostgreSQL, импорт и обновления индикаторов](feeds.md).
-- [Ghidra, JDK и кэш](ghidra.md).
+- [Ghidra, JDK и кэш](ghidra.md). Для просмотра нескольких функций одного файла можно запустить `decompai ui --reuse-ghidra-project`. Проект с данными образца хранится до 15 минут простоя.
 - [Песочница Speakeasy](sandbox.md).
 - [Типы угроз и интерпретация рейтинга](threats.md).
 

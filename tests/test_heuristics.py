@@ -366,6 +366,8 @@ class GhidraIntegrationTests(unittest.TestCase):
     def test_large_graph_has_no_automatic_code_but_selected_function_does(self):
         import importlib.util
         import subprocess
+        from decompai.ghidra.functions import decompile
+        from decompai.ghidra.projects import ProjectSession
         if importlib.util.find_spec("ziglang") is None:
             self.skipTest("optional ziglang fixture compiler")
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""}):
@@ -380,7 +382,9 @@ class GhidraIntegrationTests(unittest.TestCase):
                 "-O0", "-nostdlib", "-fno-stack-protector", "-Wl,--entry,entry", "-Wl,--subsystem,console",
                 str(source), str(ROOT / "examples/src/startup.c"), "-o", str(sample)], capture_output=True)
             self.assertEqual(built.returncode, 0, built.stderr.decode(errors="replace"))
-            r, _ = analyze(sample, root / "out", deep=True)
+            session = ProjectSession()
+            self.addCleanup(session.close)
+            r, _ = analyze(sample, root / "out", deep=True, ghidra_session=session)
             self.assertEqual(r["ghidra"]["status"], "completed", r["ghidra"])
             self.assertGreater(len(r["ghidra"]["functions"]), 8, r["ghidra"])
             self.assertTrue(r["ghidra"]["call_graph"]["edges"])
@@ -389,17 +393,16 @@ class GhidraIntegrationTests(unittest.TestCase):
                 self.assertNotIn("decompiled", fn)
                 self.assertNotIn("decompile_error", fn)
             self.assertNotIn("decompiled_functions", r["ghidra"])
-            fn = r["ghidra"]["functions"][-1]
-            target_dir = root / "selected"
-            target_dir.mkdir()
-            selected = dict(sha256=r["sha256"], pe=r["pe"], stages={}, warnings=[], limits=[])
-            ghidra.analyze(sample, selected, target_dir, requested=True, function_rva=fn["rva"])
-            result = selected["ghidra"]
-            self.assertEqual(result["status"], "completed", result)
-            code, = result["functions"]
-            self.assertEqual(code["rva"], fn["rva"])
-            self.assertTrue(code["assembly"])
-            self.assertTrue(code["decompiled"])
+            for fn in r["ghidra"]["functions"][-2:]:
+                with tempfile.TemporaryDirectory() as upload:
+                    result = decompile(sample, r, fn["rva"], Path(upload), root / "out",
+                                       ghidra_session=session)
+                self.assertEqual(result["status"], "completed", result)
+                self.assertTrue(result["cache"]["project_reused"])
+                code, = result["functions"]
+                self.assertEqual(code["rva"], fn["rva"])
+                self.assertTrue(code["assembly"])
+                self.assertTrue(code["decompiled"])
 
     def test_benign_debugger_probe_produces_scored_call_evidence(self):
         with tempfile.TemporaryDirectory() as tmp, patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""}):

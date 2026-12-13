@@ -51,6 +51,9 @@ def main():
     ui.add_argument("--port", type=int, choices=range(0, 65536), metavar="PORT", default=8765)
     ui.add_argument("--out", type=Path, default=Path("out"))
     ui.add_argument("--no-browser", action="store_true", help="Только запустить локальный сервер")
+    ui.add_argument("--reuse-ghidra-project", action="store_true",
+                    help="Повторно использовать проект Ghidra с данными образца для декомпиляции "
+                         "(один проект до 256 МиБ, до 15 минут простоя)")
     database.add_commands(commands)
     args = parser.parse_args()
     if args.command == "db":
@@ -68,7 +71,7 @@ def main():
     if args.command == "ui":
         from .ui import serve
         try:
-            serve(args.port, args.out, not args.no_browser)
+            serve(args.port, args.out, not args.no_browser, reuse_ghidra_project=args.reuse_ghidra_project)
         except OSError as exc:
             parser.exit(2, "Не удалось запустить интерфейс: " + safe(exc) + "\n")
         return 0

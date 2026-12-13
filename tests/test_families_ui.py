@@ -104,7 +104,7 @@ class FunctionRequestTests(unittest.TestCase):
         self.headers = {"Content-Type": "application/octet-stream", "X-Report-Id": self.report["run_id"],
                         "X-Function-RVA": "0x1000"}
 
-    def fake_analysis(self, sample, report, directory, requested, function_rva):
+    def fake_analysis(self, sample, report, directory, requested, function_rva, session=None):
         self.assertEqual(sample.read_bytes(), CONTROL)
         report["ghidra"] = dict(status="completed", reason="Готово", limits=[],
             sample_sha256=report["sha256"], requested_rva=function_rva,
