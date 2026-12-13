@@ -74,7 +74,7 @@ def inspect_strings(report, strings, complete=True):
 
 
 def inspect(report):
-    if report.get('input_status') == 'unread':
+    if report.get('input_status') == 'unread' and 'context_strings' not in report['stages']:
         report['stages']['context'] = 'skipped'
         return
     properties = report.get('properties', {})

@@ -19,6 +19,8 @@ def main():
     scan.add_argument("file", type=Path)
     scan.add_argument("--out", type=Path, default=Path("out"))
     scan.add_argument("--static-only", action="store_true")
+    scan.add_argument("--retry-static", action="store_true",
+                      help="При сбое процесса один раз продолжить с прерванного этапа в пределах общего лимита")
     scan.add_argument("--deep", action="store_true", help="Дополнить статику разбором Ghidra без запуска EXE")
     scan.add_argument("--trace", type=Path, help="Сопоставить адреса из нормализованной записи JSON с EXE")
     sandbox = commands.add_parser("sandbox", help="Изолированно эмулировать образец (без нативного запуска)")
@@ -76,7 +78,8 @@ def main():
             parser.exit(2, "Не удалось запустить интерфейс: " + safe(exc) + "\n")
         return 0
     try:
-        report, directory = analyze(args.file, args.out, args.static_only, args.trace, deep=args.deep)
+        report, directory = analyze(args.file, args.out, args.static_only, args.trace, deep=args.deep,
+                                    retry_static=args.retry_static)
     except OSError as exc:
         parser.exit(2, "Не удалось записать отчёт: " + safe(exc) + "\n")
     print(report["verdict"], "—", safe(report["reason"]))
@@ -90,6 +93,6 @@ def main():
     if "trace_error" in report:
         print("Запись событий пропущена: " + safe(report["trace_error"]), file=sys.stderr)
         return 2
-    if report["stages"]["static"] == "failed":
+    if report["stages"]["static"] == "failed" or report.get("static_error"):
         return 2
     return 0 if report["input_status"] == "supported" or report["route"] == "static_complete" else 2

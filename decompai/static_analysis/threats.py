@@ -213,7 +213,7 @@ def inspect(report):
     stages = report["stages"]
     status = "skipped" if report.get("input_status") != "supported" else (
         "completed" if all(stages.get(key) == "completed" for key in ("imports", "threat_strings"))
-        and stages.get("code_features", "completed") == "completed"
+        and stages.get("code_features", "completed") == "completed" and not report.get("static_error")
         else "partial")
     stages["threat_classification"] = status
     report["threat_classification"] = dict(version=VERSION, method="static-capability-rules",
