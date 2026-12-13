@@ -1,7 +1,11 @@
-"""Format the analysis report and publish its files together."""
+"""Format an assembled analysis report for export."""
 import json
-import tempfile
-from pathlib import Path
+
+
+def formatted_json(value):
+    # PostgreSQL JSONB does not retain object key order. Both backends must
+    # produce identical exports, including the JSON sections of findings.txt.
+    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
 
 
 def safe(value):
@@ -63,10 +67,9 @@ def describe(report):
     if report.get("certificates") and not report.get("signature_check"):
         lines.append("Криптографическая проверка подписи файла не выполнялась.")
     if report.get("properties"):
-        lines.extend(["", "Статические свойства содержимого",
-                      json.dumps(report["properties"], ensure_ascii=False, indent=2)])
+        lines.extend(["", "Статические свойства содержимого", formatted_json(report["properties"])])
     if report.get("signature_check"):
-        lines.extend(["Проверка подписи", json.dumps(report["signature_check"], ensure_ascii=False, indent=2)])
+        lines.extend(["Проверка подписи", formatted_json(report["signature_check"])])
     sandbox = report.get("sandbox") or {}
     if sandbox.get("run_id"):
         anti = sandbox.get("anti_analysis") or {}
@@ -102,9 +105,10 @@ def describe(report):
         for error in sandbox.get("errors") or []:
             message = (error.get("message") or error.get("type") or "") if isinstance(error, dict) else error
             lines.append("Ошибка песочницы: " + safe(message))
-    for field, title in (("heuristic", "Эвристический рейтинг"), ("ghidra", "Углублённый анализ Ghidra")):
+    for field, title in (("heuristic", "Эвристический рейтинг"), ("ghidra", "Углублённый анализ Ghidra"),
+                         ("artifacts", "Дополнительные исследования")):
         if field in report:
-            lines.extend(["", title, json.dumps(report[field], ensure_ascii=False, indent=2)])
+            lines.extend(["", title, formatted_json(report[field])])
     coverage = report["pe"].get("disassembly")
     if coverage is not None:
         lines.append(f"Декодировано инструкций: {coverage['instruction_count']}. "
@@ -148,14 +152,11 @@ def describe(report):
     return "\n".join(lines) + "\n"
 
 
-def save(report, out):
-    out.mkdir(parents=True, exist_ok=True)
-    destination = out / report["run_id"]
-    with tempfile.TemporaryDirectory(dir=out, prefix=".pending-") as scratch:
-        staging = Path(scratch) / "report"
-        staging.mkdir(mode=0o700)
-        (staging / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                                            encoding="utf-8", errors="backslashreplace")
-        (staging / "findings.txt").write_text(describe(report), encoding="utf-8")
-        staging.rename(destination)
-    return destination
+def render(report, name):
+    if name == "report.json":
+        content = formatted_json(report) + "\n"
+    elif name == "findings.txt":
+        content = describe(report)
+    else:
+        raise ValueError("Неизвестный формат отчёта.")
+    return content.encode("utf-8", errors="backslashreplace")

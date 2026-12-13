@@ -20,6 +20,7 @@ from psycopg import sql
 
 from decompai import database, heuristics
 from decompai.pipeline import analyze
+from decompai.report_store import ReportStore
 from decompai.static_analysis.certificates import extract_certificates
 from decompai.static_analysis.properties import inspect_properties
 
@@ -127,6 +128,45 @@ class DatabaseTests(unittest.TestCase):
         path = self.root / "sample.bin"
         path.write_bytes(data)
         return analyze(path, self.root / "out")[0]
+
+    def test_artifacts_migrate_and_rebuild_view_from_database_alone(self):
+        original = self.scan(EXAMPLE.read_bytes())
+        run_id = original["run_id"]
+        store = ReportStore(self.root / "out")
+        # Simulate the schema used before separate artifacts were introduced.
+        with database.connect() as conn:
+            conn.execute("DROP TABLE analysis_artifacts")
+        self.assertEqual(store.view(run_id), original)
+        store.add_artifact(run_id, "function", "4096", dict(status="timeout", functions=[]))
+        code = dict(status="completed", sample_sha256=original["sha256"], requested_rva=4096,
+                    functions=[dict(rva=4096, decompiled="void entry() {}")])
+        view = store.add_artifact(run_id, "function", "4096", code)
+        self.assertEqual(view["ghidra"]["function_details"], {"4096": code})
+        with database.connect() as conn:
+            saved = conn.execute("SELECT report FROM analysis_runs WHERE run_id=%s", (run_id,)).fetchone()
+            rows = conn.execute("""SELECT payload FROM analysis_artifacts WHERE run_id=%s
+                                   ORDER BY artifact_id""", (run_id,)).fetchall()
+        self.assertEqual(saved["report"], original)
+        self.assertEqual([row["payload"]["status"] for row in rows], ["timeout", "completed"])
+        restored = ReportStore(self.root / "no-files")
+        self.assertEqual(restored.snapshot(run_id), original)
+        self.assertEqual(restored.view(run_id), view)
+        for name in ("report.json", "findings.txt"):
+            self.assertEqual(restored.export(run_id, name), (store.out / run_id / name).read_bytes())
+        with self.assertRaises(FileExistsError):
+            restored.save(dict(original, verdict="замена"))
+        self.assertEqual(restored.snapshot(run_id), original)
+        # Offline reads use the last published copy without creating a divergent history.
+        with patch.dict(os.environ, DECOMPAI_DB_CONFIG=""):
+            self.assertEqual(store.view(run_id), view)
+            with self.assertRaises(OSError):
+                store.add_artifact(run_id, "review", "note", dict(text="offline"))
+            self.assertEqual(store.view(run_id), view)
+        self.assertEqual(restored.view(run_id), view)
+        review = restored.add_artifact(run_id, "review", "note", dict(text="проверено"))
+        self.assertEqual(store.view(run_id), review)
+        with patch.dict(os.environ, DECOMPAI_DB_CONFIG=""):
+            self.assertEqual(restored.view(run_id), review)
 
     def test_ghidra_cache_persists_and_isolates_sample_version_and_rva(self):
         from decompai.database import ghidra_cache

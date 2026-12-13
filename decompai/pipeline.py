@@ -9,7 +9,8 @@ from . import __version__, call_graph, database, ghidra, heuristics
 from .classifier import classify, decide
 from .correlation.trace import read_trace
 from .dynamic_analysis import sandbox_status
-from .reporting import safe, save
+from .report_store import ReportStore
+from .reporting import safe
 from .static_analysis import context_checks, threats
 from .static_analysis.stages import StageResult
 from .static_analysis.supervisor import RESULT_FILE, parse_in_worker, snapshot
@@ -159,5 +160,4 @@ def analyze(path, out, static_only=False, trace_path=None, *, display_name=None,
         report["sandbox"] = dict(status="failed", requested=True,
                                  reason="Песочница не запускалась из-за ошибки статического этапа.")
     report["stages"]["sandbox"] = report["sandbox"].get("status", "skipped")
-    database.save_analysis(report)
-    return report, save(report, out)
+    return report, ReportStore(out).save(report)

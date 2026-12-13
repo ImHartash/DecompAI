@@ -92,15 +92,17 @@ class FunctionRequestTests(unittest.TestCase):
     request = UploadTests.request
 
     def prepare(self):
-        with patch.dict("os.environ", {"DECOMPAI_DB_CONFIG": ""}):
+        def deep_analysis(sample, report, *args, **kwargs):
+            report["ghidra"] = dict(status="partial", functions=[dict(rva=4096, name="entry", calls=[])],
+                call_graph=dict(nodes=[dict(kind="api", rva=8192), dict(kind="context", rva=12288, exported=False)]))
+
+        with patch("decompai.pipeline.ghidra.analyze", side_effect=deep_analysis), \
+             patch("decompai.pipeline.call_graph.annotate"):
             status, body = self.request("POST", "/api/analyze", CONTROL,
                                        {"X-File-Name": "empty.exe", "Content-Type": "application/octet-stream"})
         self.assertEqual(status, 200)
         self.report = json.loads(body)
-        self.report["ghidra"] = dict(status="partial", functions=[dict(rva=4096, name="entry", calls=[])],
-            call_graph=dict(nodes=[dict(kind="api", rva=8192), dict(kind="context", rva=12288, exported=False)]))
         self.root = self.server.out / self.report["run_id"]
-        (self.root / "report.json").write_text(json.dumps(self.report), encoding="utf-8")
         self.headers = {"Content-Type": "application/octet-stream", "X-Report-Id": self.report["run_id"],
                         "X-Function-RVA": "0x1000"}
 
@@ -113,6 +115,8 @@ class FunctionRequestTests(unittest.TestCase):
 
     def test_code_cache_exports_and_unchanged_verdict(self):
         self.prepare()
+        original = (self.root / "snapshot.json").read_bytes()
+        self.assertEqual(json.loads(original), self.report)
         with patch("decompai.ghidra.functions.analyze", side_effect=self.fake_analysis) as runner:
             for _ in range(2):
                 status, body = self.request("POST", "/api/decompile", CONTROL, self.headers)
@@ -122,12 +126,22 @@ class FunctionRequestTests(unittest.TestCase):
             # A cached result must not bypass the sample identity check.
             self.assertEqual(self.request("POST", "/api/decompile", b"different file", self.headers)[0], 400)
             self.assertEqual(runner.call_count, 1)
-        saved = json.loads(self.request("GET", "/reports/" + self.report["run_id"] + "/report.json")[1])
+        self.assertEqual((self.root / "snapshot.json").read_bytes(), original)
+        url = "/reports/" + self.report["run_id"] + "/"
+        self.assertEqual(self.request("GET", url + "snapshot.json")[0], 404)
+        saved = json.loads(self.request("GET", url + "report.json")[1])
         self.assertIn("4096", saved["ghidra"]["function_details"])
         for field in ("verdict", "heuristic", "findings", "evidence"):
             self.assertEqual(saved[field], self.report[field])
         self.assertEqual(saved["ghidra"]["call_graph"], self.report["ghidra"]["call_graph"])
-        self.assertIn("void entry", (self.root / "findings.txt").read_text(encoding="utf-8"))
+        self.assertEqual(json.loads((self.root / "report.json").read_bytes()), saved)
+        text = (self.root / "findings.txt").read_bytes()
+        self.assertIn(b"void entry", text)
+        # A stale or missing export cannot change the data served by the UI.
+        (self.root / "report.json").write_bytes(b"{}")
+        (self.root / "findings.txt").unlink()
+        self.assertEqual(json.loads(self.request("GET", url + "report.json")[1]), saved)
+        self.assertEqual(self.request("GET", url + "findings.txt")[1], text)
         self.assertFalse((self.root / "sample.bin").exists())
 
     def test_rejects_foreign_addresses_paths_and_busy_requests(self):
@@ -163,3 +177,7 @@ class FunctionRequestTests(unittest.TestCase):
             self.assertEqual(status, 200)
             self.assertEqual(json.loads(body)["functions"][0]["rva"], 12288)
             runner.assert_called_once()
+        attempts = [json.loads(p.read_bytes()) for p in sorted((self.root / "artifacts").glob("*.json"))]
+        self.assertEqual([item["payload"]["status"] for item in attempts], ["timeout", "completed"])
+        view = self.server.reports.view(self.report["run_id"])
+        self.assertEqual(view["ghidra"]["function_details"]["12288"], json.loads(body))

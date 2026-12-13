@@ -8,7 +8,9 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from .errors import ArtifactStorageError
 from .pipeline import analyze
+from .report_store import ReportStore
 from .sandbox.emulator import check_environment
 from .static_analysis.supervisor import MAX_BYTES
 from .ghidra import availability
@@ -42,6 +44,7 @@ class LocalServer(ThreadingHTTPServer):
         self.ghidra_session = ProjectSession() if reuse_ghidra_project else None
         super().__init__(("127.0.0.1", port), Handler)
         self.out = out.resolve()
+        self.reports = ReportStore(self.out)
         self.analysis_slot = threading.BoundedSemaphore(1)
 
     def service_actions(self):
@@ -102,8 +105,8 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 run_id, name = match.groups()
                 try:
-                    body = (self.server.out / run_id / name).read_bytes()
-                except OSError:
+                    body = self.server.reports.export(run_id, name)
+                except (OSError, ValueError):
                     self.error(404, "Отчёт недоступен.")
                     return
                 self.reply(200, body, "application/json" if name == "report.json" else "text/plain", name)
@@ -136,14 +139,6 @@ class Handler(BaseHTTPRequestHandler):
         if size > MAX_BYTES:
             return self.error(413, "Файл превышает лимит 32 МиБ.")
         function_request = self.path == "/api/decompile"
-        if function_request:
-            try:
-                original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
-                                             self.headers.get("X-Function-RVA", ""))
-            except FileNotFoundError:
-                return self.error(404, "Исходный отчёт недоступен. Повторите углублённый анализ.")
-            except (ValueError, OSError):
-                return self.error(400, "Отчёт или RVA недоступны. Выберите внутреннюю функцию из углублённого отчёта.")
         if self.headers.get("X-Analysis-Profile", "standard") != "standard":
             return self.error(400, "Неизвестный профиль анализа.")
         mode = self.headers.get("X-Analysis-Mode", "quick")
@@ -160,6 +155,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.analysis_slot.acquire(blocking=False):
             return self.error(409, "Идёт другой анализ. Повторите загрузку после его завершения.")
         try:
+            if function_request:
+                try:
+                    original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
+                                                 self.headers.get("X-Function-RVA", ""))
+                except FileNotFoundError:
+                    return self.error(404, "Исходный отчёт недоступен. Повторите углублённый анализ.")
+                except (ValueError, OSError):
+                    return self.error(400, "Отчёт или RVA недоступны. Выберите внутреннюю функцию из углублённого отчёта.")
             with tempfile.TemporaryDirectory(prefix="decompai-upload-") as tmp:
                 path = Path(tmp) / "upload.bin"
                 with path.open("xb") as stream:
@@ -171,10 +174,6 @@ class Handler(BaseHTTPRequestHandler):
                         stream.write(block)
                         remaining -= len(block)
                 if function_request:
-                    # Reload under the shared slot so concurrent requests cannot
-                    # overwrite function code saved by an earlier request.
-                    original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
-                                                 self.headers.get("X-Function-RVA", ""))
                     report = decompile(path, original, rva, Path(tmp), self.server.out,
                                        ghidra_session=self.server.ghidra_session)
                 else:
@@ -183,6 +182,8 @@ class Handler(BaseHTTPRequestHandler):
                                         ghidra_session=self.server.ghidra_session)
         except ValueError as exc:
             return self.error(400, str(exc))
+        except ArtifactStorageError as exc:
+            return self.error(503, str(exc))
         except OSError:
             return self.error(500, "Не удалось прочитать загрузку или сохранить отчёт.")
         except Exception as exc:  # Unexpected analyzer failure must still answer the page.
