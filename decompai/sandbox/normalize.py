@@ -40,6 +40,8 @@ EVENT_TYPES = {
 }
 
 TRACE_KINDS = {
+    ("file", "open"): "file_open",
+    ("file", "read"): "file_read",
     ("file", "create"): "file_change",
     ("file", "write"): "file_change",
     ("file", "delete"): "file_change",
@@ -50,10 +52,18 @@ TRACE_KINDS = {
     ("registry", "write_value"): "registry_change",
     ("registry", "delete_key"): "registry_change",
     ("registry", "delete_value"): "registry_change",
+    ("registry", "open_key"): "registry_read",
+    ("registry", "read_value"): "registry_read",
+    ("registry", "list_subkeys"): "registry_read",
     ("process", "create"): "process_create",
+    ("thread", "create"): "thread_create",
     ("thread", "inject"): "process_access",
+    ("module", "load"): "module_load",
     ("memory", "write"): "process_access",
     ("memory", "read"): "process_access",
+    ("memory", "alloc"): "memory_change",
+    ("memory", "protect"): "memory_change",
+    ("memory", "free"): "memory_change",
     ("network", "dns"): "network_connection",
     ("network", "traffic"): "network_connection",
     ("network", "http"): "network_connection",
@@ -593,7 +603,7 @@ def build_summary(sandbox: Dict[str, Any], events: List[Dict[str, Any]]) -> str:
 
 
 def _valid_sha(value: Any) -> str:
-    text = _text(value, 64).lower()
+    text = _text(value, 65).lower()
     if len(text) == 64 and all(ch in "0123456789abcdef" for ch in text):
         return text
     return ""
@@ -603,28 +613,35 @@ def _trace_modules(report: Dict[str, Any], sha256: str) -> List[Dict[str, Any]]:
     """Map instruction PCs to the module that owned them during emulation."""
     modules: List[Dict[str, Any]] = []
     sample_sha = _valid_sha(sha256)
+    if report.get("sha256") and _valid_sha(report["sha256"]) != sample_sha:
+        return []
     image_base = as_int(report.get("image_base"))
     sample_path = _text(report.get("path"), 512).replace("/", "\\").lower()
     sample_name = sample_path.rsplit("\\", 1)[-1] if sample_path else ""
-    original_pids = set()
-    report_pid = as_int(report.get("pid"))
-    if report_pid is not None:
-        original_pids.add(report_pid)
+    original_pid = as_int(report.get("pid"))
+    process_pids = {}
     for process in report.get("processes") or []:
         if not isinstance(process, dict):
             continue
         pid = as_int(process.get("pid"))
-        path = _text(process.get("path"), 512).replace("/", "\\").lower()
         runs = process.get("runs")
-        if pid is not None and (
-                (bool(sample_path) and path == sample_path)
-                or (isinstance(runs, list) and 0 in runs)):
-            original_pids.add(pid)
+        for index in runs if isinstance(runs, list) else ():
+            if type(index) is int and pid is not None:
+                process_pids[index] = pid
     for run_index, run in enumerate(report.get("runs") or []):
         if not isinstance(run, dict):
             continue
-        run_pid = as_int(run.get("pid"))
-        original_run = not original_pids or run_pid is None or run_pid in original_pids
+        run_pid = as_int(run.get("pid"), process_pids.get(run_index))
+        if run_pid is None:
+            pids = {as_int(ev["pos"].get("pid")) for ev in run.get("events") or []
+                    if isinstance(ev, dict) and isinstance(ev.get("pos"), dict)}
+            pids.discard(None)
+            if len(pids) == 1:
+                run_pid = pids.pop()
+        if run_index == 0 and original_pid is None:
+            original_pid = run_pid
+        original_run = (run_pid is not None and run_pid == original_pid
+                        and process_pids.get(run_index, run_pid) == run_pid)
         found_image_base = False
         memory = run.get("memory")
         if isinstance(memory, dict):
@@ -639,17 +656,23 @@ def _trace_modules(report: Dict[str, Any], sha256: str) -> List[Dict[str, Any]]:
                     found_image_base = True
                 name = _text(module.get("name"), 256)
                 path = _text(module.get("path"), 512)
-                is_sample = original_run and (
-                    (image_base is not None and base == image_base)
-                    or (bool(sample_name) and name.lower() == sample_name)
-                    or (bool(sample_path) and path.replace("/", "\\").lower() == sample_path)
-                )
+                module_sha = _valid_sha(module.get("sha256"))
+                # The worker may report different host/guest paths for the image.
+                # A supplied module digest takes precedence over names and bases.
+                if not module.get("sha256") and original_run:
+                    same_name = not name or not sample_name or name.lower() == sample_name
+                    if ((base == image_base and same_name)
+                            or (sample_path and path.replace("/", "\\").lower() == sample_path)):
+                        module_sha = sample_sha
+                if not original_run and module_sha == sample_sha:
+                    module_sha = ""
                 modules.append({
                     "run": run_index,
                     "pid": run_pid,
                     "base": base,
                     "size": size,
-                    "sha256": sample_sha if is_sample else "",
+                    "name": name,
+                    "sha256": module_sha,
                 })
         if original_run and image_base is not None and image_base >= 0 and not found_image_base:
             modules.append({
@@ -659,63 +682,49 @@ def _trace_modules(report: Dict[str, Any], sha256: str) -> List[Dict[str, Any]]:
                 "size": 0,
                 "sha256": sample_sha,
             })
-    if image_base is not None and image_base >= 0 and not modules:
-        modules.append({
-            "run": None,
-            "pid": None,
-            "base": image_base,
-            "size": 0,
-            "sha256": sample_sha,
-        })
     return modules
 
 
-def _module_for_pc(modules: List[Dict[str, Any]], pc: int,
-                   run: Optional[int] = None,
-                   pid: Optional[int] = None) -> Optional[Dict[str, Any]]:
-    matches = []
-    for module in modules:
-        size = module["size"]
-        if size > 0:
-            if module["base"] <= pc < module["base"] + size:
-                matches.append(module)
-        elif pc == module["base"]:
-            matches.append(module)
-    if not matches:
-        return None
-    if run is not None:
-        in_run = [module for module in matches if module.get("run") == run]
-        if not in_run:
-            return None
-        if pid is not None:
-            same_pid = [module for module in in_run if module.get("pid") == pid]
-            if same_pid:
-                return same_pid[0]
-            unknown_pid = [module for module in in_run if module.get("pid") is None]
-            if unknown_pid:
-                return unknown_pid[0]
-            return None
-        return in_run[0]
-    if pid is not None:
-        same_pid = [module for module in matches if module.get("pid") == pid]
-        if same_pid:
-            return same_pid[0]
-        unknown_pid = [module for module in matches if module.get("pid") is None]
-        if unknown_pid:
-            return unknown_pid[0]
-        return None
-    return matches[0]
+def _module_coordinates(modules, ev):
+    pc, pid = as_int(ev.get("pc")), as_int(ev.get("pid"))
+    if pc is None or pid is None:
+        return {}
+    matches = [m for m in modules if m["pid"] == pid and m["run"] == ev.get("run")
+               and m["base"] <= pc < m["base"] + max(m["size"], 1)]
+    if len(matches) != 1:
+        return {}
+    module = matches[0]
+    result = {"module_base": module["base"]}
+    if module.get("name"):
+        result["module_name"] = module["name"]
+    if module["sha256"]:
+        result["module_sha256"] = module["sha256"]
+    return result
 
 
 def build_trace(sha256: str, events: List[Dict[str, Any]], run_id: str,
-                limit: int = 128, *, report: Optional[Dict[str, Any]] = None) -> Dict[str, Any]:
-    modules = _trace_modules(report or {}, sha256)
+                limit: int = 128, *, report: Optional[Dict[str, Any]] = None,
+                include_api: bool = False) -> Dict[str, Any]:
+    """Project typed actions first. Optional API calls never imply a successful action."""
+    modules = _trace_modules(report, sha256) if report is not None else None
     selected = []
+    candidates = []
+    calls = []
     for ev in events:
-        kind = TRACE_KINDS.get((ev.get("type"), ev.get("action")))
-        if kind is None:
+        if not isinstance(ev, dict):
             continue
-        details = ev.get("details") or {}
+        if type(ev.get("seq")) is not int or not 0 < ev["seq"] < 2**32:
+            continue
+        event_type, action = ev.get("type"), ev.get("action")
+        if not isinstance(event_type, str) or not isinstance(action, str):
+            continue
+        kind = TRACE_KINDS.get((event_type, action))
+        if kind:
+            candidates.append((ev, kind))
+        elif include_api and (event_type, action) == ("api", "call"):
+            calls.append((ev, "api_call"))
+    for ev, kind in (candidates + calls)[:limit]:
+        details = ev.get("details") if isinstance(ev.get("details"), dict) else {}
         requested = ""
         for key in ("open_flags", "access_flags"):
             value = details.get(key)
@@ -731,35 +740,36 @@ def build_trace(sha256: str, events: List[Dict[str, Any]], run_id: str,
             result = details.get("sha256")
         item = {
             "source": "speakeasy",
-            "record_id": "SB-%05d" % ev.get("seq", 0),
+            "record_id": "SB-%05d" % ev["seq"],
+            "event_type": ev["type"],
             "kind": kind,
             "subject": _text(ev.get("subject") or kind, 256),
             "mode": _text(ev.get("action"), 64),
         }
         if requested:
             item["requested_access"] = _text(requested, 256)
-        if result is not None:
+        if result is not None and result != "":
             item["result"] = _text(result, 256)
-        pc = ev.get("pc")
-        if isinstance(pc, str):
-            number = as_int(pc)
-            if number is not None and 0 <= number < 2 ** 64:
-                item["instruction_va"] = number
-                module = _module_for_pc(modules, number, ev.get("run"),
-                                        as_int(ev.get("pid")))
-                if module is not None:
-                    item["module_base"] = module["base"]
-                    if module["sha256"]:
-                        item["module_sha256"] = module["sha256"]
+        for field in ("run", "seq", "pid", "tid"):
+            value = as_int(ev.get(field))
+            if value is not None and 0 <= value < 2**32:
+                item[field] = value
+        number = as_int(ev.get("pc"))
+        if number is not None and 0 <= number < 2**64:
+            item["instruction_va"] = number
+            coordinates = _module_coordinates(modules, ev) if modules is not None else ev
+            for key in ("module_base", "module_name", "module_sha256"):
+                if key in coordinates:
+                    item[key] = coordinates[key]
         selected.append(item)
-        if len(selected) >= limit:
-            break
+    selected.sort(key=lambda item: item["seq"])
     return {
         "schema_version": 1,
         "sample_sha256": sha256,
         "backend": "speakeasy",
         "run_id": run_id,
         "events": selected,
+        "truncated": len(candidates) + len(calls) > limit,
     }
 
 
@@ -913,6 +923,13 @@ def normalize_report(report: Dict[str, Any], options: SandboxOptions, *,
                 "stored_name": item.get("stored_name"),
             },
         })
+    # Bind while the per-run module map still exists. The parent only gets
+    # normalized events, never the unbounded raw Speakeasy report.
+    modules_by_run = {}
+    for module in _trace_modules(report, sha256):
+        modules_by_run.setdefault(module["run"], []).append(module)
+    for event in events:
+        event.update(_module_coordinates(modules_by_run.get(event["run"], ()), event))
     annotate_events(events)
     api_calls = _api_calls(report)
     if not api_calls:
@@ -979,6 +996,7 @@ def normalize_report(report: Dict[str, Any], options: SandboxOptions, *,
         },
         "emulator": {
             "report_version": _text(report.get("report_version"), 64) or None,
+            "sha256": _valid_sha(report.get("sha256")) or None,
             "arch": _text(report.get("arch"), 32) or None,
             "file_type": _text(report.get("file_type"), 64) or None,
             "image_base": _addr(report.get("image_base")),

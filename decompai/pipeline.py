@@ -7,6 +7,7 @@ from pathlib import Path
 
 from . import __version__, call_graph, database, ghidra, heuristics
 from .classifier import classify, decide
+from .correlation.observations import correlate
 from .correlation.trace import read_trace
 from .dynamic_analysis import sandbox_status
 from .report_store import ReportStore
@@ -27,12 +28,13 @@ def dependency_versions():
     return versions
 
 
-def _run_emulation(sample, out, report):
-    """Run the opt-in Speakeasy sandbox and return its bounded summary."""
+def _run_emulation(sample, out, report, blocks=()):
+    """Run the opt-in sandbox, attach its observations and return its summary."""
     if (report.get("input_status") != "supported"
             or report.get("pe", {}).get("architecture") not in ("x86", "AMD64")):
         return dict(status="skipped", requested=True,
                     reason="Песочница поддерживает только нативные PE x86/x64.")
+    from .correlation.sandbox import attach_sandbox
     from .sandbox.backend import SandboxError, SandboxOptions
     from .sandbox.emulator import run_sandbox
     from .sandbox.normalize import anti_analysis
@@ -80,6 +82,7 @@ def _run_emulation(sample, out, report):
         if sandbox.get("data_status") == "insufficient":
             reason += " Недостаточно данных о выполнении программы."
         sandbox["reason"] = reason
+    attach_sandbox(report, sandbox, result, blocks)
     return sandbox
 
 
@@ -131,33 +134,35 @@ def analyze(path, out, static_only=False, trace_path=None, *, display_name=None,
                 except (ValueError, OSError) as exc:
                     report["trace_error"] = str(exc)
             database.prepare(report, directory)
-            parsed = parse_in_worker(sample, report["sha256"], directory, trace, retry=retry_static)
+            parsed = parse_in_worker(sample, report["sha256"], directory, trace,
+                                     retry=retry_static, trace_blocks=sandbox)
             _merge_static(report, parsed)
         except (OSError, ValueError, RuntimeError) as exc:
             _recover_static(report, directory, exc)
             print("Статический анализ: " + safe(exc), file=sys.stderr)
+        blocks = report.pop("_trace_blocks", [])
         ghidra.analyze(sample, report, directory, requested=deep, session=ghidra_session)
         call_graph.annotate(report, version=heuristics.VERSION)
         if sandbox:
-            report["sandbox"] = _run_emulation(sample, out, report)
+            report["sandbox"] = _run_emulation(sample, out, report, blocks)
     stages = report["stages"]
     if "static" not in stages:
         if report["input_status"] == "supported":
             stages["static"] = "partial" if "partial" in stages.values() or "failed" in stages.values() else "completed"
         else:
             stages["static"] = stages.get("headers", "failed")
+    if sandbox:
+        stages["sandbox"] = report["sandbox"]["status"]
     database.apply_hash_match(report)
     if report["sha256"]:
         database.match_certificates(report)
     context_checks.inspect(report)
     threats.inspect(report)
+    correlate(report)
     classify(report)
     report["heuristic"] = heuristics.score(report)
     report["verdict"], report["route"], report["reason"] = decide(report)
     if not sandbox:
         report["sandbox"] = sandbox_status(report["route"], static_only)
-    elif not isinstance(report.get("sandbox"), dict):
-        report["sandbox"] = dict(status="failed", requested=True,
-                                 reason="Песочница не запускалась из-за ошибки статического этапа.")
-    report["stages"]["sandbox"] = report["sandbox"].get("status", "skipped")
+        stages["sandbox"] = report["sandbox"]["status"]
     return report, ReportStore(out).save(report)

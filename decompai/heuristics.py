@@ -1,10 +1,40 @@
 """Versioned, additive triage score. Points are not a probability of malware."""
 import re
+from dataclasses import dataclass
 
 from .call_graph import CALL_GROUPS, CALL_LABELS, annotate
 from .static_analysis.threats import CAPABILITY_RULES
 
-VERSION = "5"
+VERSION = "6"
+WRITE_LAUNCH_WEIGHTS = {"emulation": 10, "external_telemetry": 20}
+# Common import combinations also occur together in ordinary development tools.
+COMMON_API = {"memory_loader", "api_staging", "process_inspection", "crypto_files", "anti_debug"}
+LEVELS = ("elevated", "high", "very_high")
+
+
+@dataclass(frozen=True)
+class RatingProfile:
+    api_percent: int = 100
+    yara_minimum: int = 30
+    thresholds: tuple = (20, 40, 70)
+
+    def weight(self, key, points):
+        if key in COMMON_API:
+            return (points * self.api_percent + 50) // 100
+        if key == "yara" and points == 30:
+            return self.yara_minimum
+        return points
+
+    def level(self, points):
+        if points is None:
+            return "unavailable"
+        return ("low", *LEVELS)[sum(points >= cutoff for cutoff in self.thresholds)]
+
+
+BASELINE = RatingProfile()
+# Offline comparison only. The family-held-out evaluation did not justify deployment.
+PILOT = RatingProfile(api_percent=50, yara_minimum=25, thresholds=(40, 50, 60))
+
 # Normalized Windows sensor records supplied via --trace, scoped to sample_sha256.
 TRACE_WEIGHTS = {
     "fileless_executable_module": (45, "Исполняемый модуль без файла"),
@@ -22,7 +52,7 @@ WEIGHTS = {
     "wx": 10, "entry": 10, "packed_code": 10, "yara": 30,
     "certificate": 15, "injection": 30, "memory_loader": 20,
     "crypto_files": 15, "anti_debug": 5,
-    "threat_type": 25,
+    "threat_type": 25, "write_launch": min(WRITE_LAUNCH_WEIGHTS.values()),
 }
 WEIGHTS.update({key: value[0] for key, value in TRACE_WEIGHTS.items()})
 WEIGHTS.update({key: value[1] for key, value in CAPABILITY_RULES.items()})
@@ -40,6 +70,7 @@ LABELS = {
     "packed_code": "Высокая энтропия исполняемой секции",
     "yara": "Совпадения специализированных YARA-правил",
     "threat_type": "Сочетание общих признаков типа угрозы",
+    "write_launch": "Запись EXE и последующий запуск по тому же пути",
     "certificate": "Сертификат из блок-листа CSCB",
     **CALL_LABELS,
 }
@@ -58,16 +89,27 @@ def add_code_findings(report):
     annotate(report, version=VERSION)
 
 
-def score(report):
+def resolve_overlaps(buckets):
+    """Apply the same replacement rules in production and source ablations."""
+    if "encoded_powershell_launch" in buckets:
+        buckets.pop("encoded_command", None)
+    if "memory_loader" in buckets:
+        buckets.pop("api_staging", None)
+
+
+def score(report, *, profile=BASELINE):
     buckets = {}
 
-    def credit(key, finding_ids=(), facts=(), weight=None):
+    def credit(key, finding_ids=(), facts=(), weight=None, events=()):
         item = buckets.setdefault(key, dict(key=key, label=LABELS[key], points=WEIGHTS[key],
                                             finding_ids=[], facts=[]))
         if weight is not None:
             item["points"] = max(item["points"], weight)
         item["finding_ids"] = list(dict.fromkeys(item["finding_ids"] + list(finding_ids)))
         item["facts"] = list(dict.fromkeys(item["facts"] + list(facts)))[:16]
+        if events:
+            item.setdefault("evidence_ids", []).extend(ev["id"] for ev in events)
+            item["provenance"] = list(dict.fromkeys(item.get("provenance", []) + [ev["provenance"] for ev in events]))
 
     evidence = {e["id"]: e for e in report.get("evidence", [])}
     signature = report.get("signature_check", {})
@@ -79,15 +121,26 @@ def score(report):
         kind, rule = finding["kind"], finding["rule"]
         if kind == "known_sample" and rule == "DATABASE_SHA256" and report.get("database", {}).get("hash_source") == "MalwareBazaar":
             credit("malwarebazaar", [finding["id"]])
-        if kind == "observation" and rule == "TRACE_EVENT":
+        if kind == "observation":
             for ref in finding["evidence_ids"]:
                 event = evidence[ref]
                 key = event.get("behavior")
-                if event.get("type") != "event" or key not in TRACE_WEIGHTS:
+                if (rule != "TRACE_EVENT" or event.get("type") != "event"
+                        or event.get("provenance") != "external_telemetry" or key not in TRACE_WEIGHTS):
                     continue
                 if key in ("image_in_temp", "image_in_autostart") and signature.get("status") != "unsigned":
                     continue
-                credit(key, [finding["id"]], [event["source"] + " · " + event["record_id"]])
+                credit(key, [finding["id"]], [event["source"] + " · " + event["record_id"]], events=[event])
+            continue
+        if kind == "behavior" and rule == "OBSERVED_WRITE_LAUNCH":
+            events = [evidence[ref] for ref in finding["evidence_ids"]]
+            origin = finding["provenance"]
+            source = "Эмуляция Speakeasy" if origin == "emulation" else "Внешняя телеметрия"
+            records = " → ".join(ev["record_id"] for ev in events)
+            weight = WRITE_LAUNCH_WEIGHTS[origin]
+            credit("write_launch", [finding["id"]],
+                   [f"{source} ({weight} баллов) · PID {events[0]['pid']} · {records} · {finding['subject']}"],
+                   weight=weight, events=events)
             continue
         if kind in ("information", "test", "known_sample", "behavior"):
             continue
@@ -117,31 +170,37 @@ def score(report):
             value = finding.get("metadata", {}).get("score", finding.get("score"))
             weight = int(value) if re.fullmatch(r"[+-]?[0-9]{1,9}", str(value)) else 30
             weight = max(30, min(100, weight))
-            credit("yara", [finding["id"]], [f"{rule}: {weight}"], weight=weight)
+            credit("yara", [finding["id"]], [f"{rule}: {profile.weight('yara', weight)}"], weight=weight)
     pe = (report.get("properties") or {}).get("pe") or {}
     for section in pe.get("sections", []):
         if "X" in section["rights"] and section["raw_size"] >= 4096 and section["entropy"] >= 7.2:
             credit("packed_code", facts=[f"{section['name']} · RVA 0x{section['rva']:x} · энтропия {section['entropy']}"])
     stages = report.get("stages", {})
     checks = dict(STAGES)
+    sandbox = report.get("sandbox") or {}
+    if sandbox.get("requested"):
+        checks["sandbox"] = "Эмуляция Speakeasy"
     if report.get("database", {}).get("status") != "disabled":
         checks.update(external_yara="Внешние YARA", certificate_lookup="Блок-лист сертификатов")
     completed = sum(stages.get(key) == "completed" for key in checks)
     gaps = [label for key, label in checks.items() if stages.get(key) != "completed"]
     constraints = list(dict.fromkeys(report.get("warnings", []) + report.get("limits", [])))
+    if sandbox.get("requested"):
+        if sandbox.get("data_status") == "insufficient" or sandbox.get("partial"):
+            constraints.append(sandbox.get("reason", "Эмуляция дала неполные данные."))
+        constraints.extend(sandbox.get("warnings", []))
     if report.get("input_status") != "supported":
         constraints.insert(0, report.get("input_reason") or "Неподдерживаемый тип кода.")
     positive = any(item["points"] > 0 for item in buckets.values())
     available = positive or (report.get("input_status") == "supported" and stages.get("static") == "completed")
-    if "encoded_powershell_launch" in buckets:
-        buckets.pop("encoded_command", None)
-    if "memory_loader" in buckets:
-        buckets.pop("api_staging", None)
+    resolve_overlaps(buckets)
+    for key, item in buckets.items():
+        item["points"] = profile.weight(key, item["points"])
     raw = sum(item["points"] for item in buckets.values())
     points = max(0, min(100, raw)) if available else None
-    level = "unavailable" if points is None else (
-        "very_high" if points >= 70 else "high" if points >= 40 else "elevated" if points >= 20 else "low")
-    return dict(version=VERSION, score=points, max_score=100, raw_score=raw, level=level,
+    return dict(version=VERSION, score=points, max_score=100, raw_score=raw, level=profile.level(points),
+        profile="baseline" if profile == BASELINE else "pilot" if profile == PILOT else "custom",
+        thresholds=dict(zip(LEVELS, profile.thresholds)),
         contributions=list(buckets.values()), coverage=dict(
             completed=completed, total=len(checks), gaps=gaps,
             status="limited" if gaps or constraints else "completed", constraints=constraints[:30]),

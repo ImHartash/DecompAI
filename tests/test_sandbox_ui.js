@@ -66,3 +66,26 @@ test('sandbox API summary and repeat badge use calls from details', () => {
   assert.match(text, /× 20/);
   assert.doesNotMatch(text, /× 1(?:\s|$)/);
 });
+
+test('evidence distinguishes emulation, static analysis and telemetry at the same address', () => {
+  const context = harness();
+  const slot = new Element('div');
+  context.document.getElementById = () => slot;
+  context.result = {
+    findings: [{id: 'F-1', rule: 'OBSERVED_WRITE_LAUNCH', kind: 'behavior', evidence_ids: ['s', 'a', 'b']}],
+    evidence: [
+      {id: 's', source: 'ghidra', provenance: 'static', type: 'instruction', rva: 0x1000},
+      {id: 'a', type: 'event', provenance: 'emulation', source: 'speakeasy', record_id: 'SB-00002',
+        subject: '<img src=x>', mode: 'write', pid: 42, run: 0, instruction_va: 0x401000,
+        module_base: 0x400000, rva: 0x1000, module_name: 'sample.exe', static_evidence_ids: ['s']},
+      {id: 'b', type: 'event', provenance: 'external_telemetry', source: 'sensor', record_id: 'record-4'},
+    ],
+  };
+  vm.runInContext('report = result; showEvidence()', context);
+  const text = textOf(slot);
+  for (const field of ['Статический анализ', 'Эмуляция Speakeasy', 'Внешняя телеметрия', 'SB-00002',
+    'PID · 42', 'Проход · 0', 'VA 0x401000', 'База 0x400000', 'sample.exe', 'RVA 0x1000',
+    'Статические доказательства · s', '<img src=x>', 'record-4']) {
+    assert.ok(text.includes(field), field);
+  }
+});

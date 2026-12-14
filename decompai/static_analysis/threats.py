@@ -275,7 +275,7 @@ def inspect(report):
         refs = evidence_for(matched)
         add_finding(report, "STATIC_TYPE_" + category.upper(), "heuristic",
                     "Сочетание признаков: " + "; ".join(labels[key] for key in matched)
-                    + ". Тип предположительный; выполнение не наблюдалось.", refs,
+                    + ". Тип предположительный. Статические признаки не доказывают выполнение.", refs,
                     source=SOURCE, version=VERSION, scope="static-capabilities", category=category,
                     classification_method="static-capability-rules",
                     capabilities=list(matched), capability_labels=[labels[key] for key in matched])

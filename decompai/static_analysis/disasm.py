@@ -8,12 +8,12 @@ from typing import Optional
 import capstone
 from capstone import x86_const as x86
 
+from ..correlation.trace import trace_site, context_rows
 from .pe import mapped_section, mapped_size
 
 MAX_INSTRUCTIONS = 4096
 MAX_SITES = 8
 MAX_TLS_CALLBACKS = 128
-CONTEXT = 2
 
 
 def tls_callbacks(pe, data, sections, gaps):
@@ -260,11 +260,13 @@ class CodeIndex:
             elif ins.reference is not None:
                 self.gaps["indirect"] += 1
 
+    def lines_for(self, rva):
+        if rva not in self.blocks:
+            return []
+        return [self.instructions[x].row for x in context_rows(*self.blocks[rva])]
+
     def site(self, rva, relation, explanation):
-        block, i = self.blocks[rva]
-        context = block[max(0, i-CONTEXT):i+CONTEXT+1]
-        return dict(rva=rva, relation=relation, explanation=explanation,
-                    lines=[self.instructions[x].row for x in context])
+        return dict(rva=rva, relation=relation, explanation=explanation, lines=self.lines_for(rva))
 
     def signature_sites(self, ev):
         start, length = ev["rva"], ev["length"]
@@ -295,24 +297,11 @@ class CodeIndex:
                                        f"Операнд указывает на байты совпадения по RVA 0x{addr:x}."))
         return sites, "В восстановленном коде нет подтверждённой инструкции или ссылки на эти байты."
 
-    def trace_site(self, ev, digest):
-        va, base = ev.get("instruction_va"), ev.get("module_base")
-        if va is None:
-            return [], "У события отсутствует адрес инструкции."
-        if not digest or ev.get("module_sha256") != digest:
-            return [], "SHA-256 загруженного модуля не совпал с SHA-256 образца или отсутствует."
-        if base is None or va < base:
-            return [], "Загрузочная база модуля отсутствует или превышает VA инструкции."
-        rva = va - base
-        if rva not in self.instructions:
-            return [], "VA не соответствует восстановленному началу инструкции в файле."
-        return [self.site(rva, "trace_ip", f"Модуль совпал по SHA-256. VA 0x{va:x} − база 0x{base:x} = RVA 0x{rva:x}.")], ""
-
     def annotate(self, report):
         """Attach bounded contexts to evidence without multiplying classifier inputs."""
         import_counts = Counter(c["iat_rva"] for c in self.import_calls)
         for ev in report["evidence"]:
-            if ev["source"] == "static.context":
+            if ev["source"] == "static.context" and ev["type"] != "event":
                 continue
             sites = []
             if ev["source"] == "yara" and ev["type"] == "data":
@@ -328,7 +317,7 @@ class CodeIndex:
                 reason = ("Связанные инструкции указаны отдельными доказательствами."
                           if import_counts[ev["rva"]] else "Импорт присутствует, место вызова не установлено.")
             elif ev["type"] == "event":
-                sites, reason = self.trace_site(ev, report["sha256"])
+                sites, reason = trace_site(ev, report["sha256"], self.lines_for)
             elif ev["type"] == "file":
                 reason = "Сигнатура идентифицирует файл целиком."
             else:

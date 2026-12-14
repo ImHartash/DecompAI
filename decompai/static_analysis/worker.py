@@ -106,16 +106,17 @@ def static_facts(report):
             refs.append(add_evidence(report, "capstone", "Ссылка из кода на импорт " + name,
                                      type="instruction", **call))
         add_finding(report, "IMPORT_" + name, "heuristic",
-                    "Импорт указывает на " + API_HINTS[name] + ". Выполнение не наблюдалось.", refs)
+                    "Импорт указывает на " + API_HINTS[name] + ". Сам импорт не доказывает вызов.", refs)
 
 
 class _Inspection:
     """Keep parser objects and full analysis strings private to the worker."""
 
-    def __init__(self, path, digest, trace):
+    def __init__(self, path, digest, trace, trace_blocks):
         self.path = path
         self.data = path.read_bytes()
         self.trace = trace
+        self.trace_blocks = trace_blocks
         self.string_limits = []
         self.report = dict(sha256=digest, input_status="unread", input_reason="", pe=dict(sections=[]),
                            warnings=[], limits=[], evidence=[], findings=[], stages={})
@@ -258,6 +259,12 @@ class _Inspection:
         result = self.report
         info = result["pe"]
         code = self.code
+        if self.trace_blocks:
+            # Only for late sandbox events. Each decoded instruction travels once.
+            result["_trace_blocks"] = [
+                [code.instructions[rva].row for rva in block]
+                for block, index in code.blocks.values() if index == 0
+            ]
         info["import_calls"] = code.import_calls
         info["disassembly"] = dict(instruction_count=len(code.instructions), max_instructions=MAX_INSTRUCTIONS,
                                    gaps=dict(code.gaps))
@@ -293,8 +300,8 @@ class _Inspection:
         result["stages"]["code_strings"] = result["stages"]["threat_strings"]
 
 
-def inspect(path, digest, checkpoint=None, trace=None, *, resume=False):
-    inspection = _Inspection(path, digest, trace)
+def inspect(path, digest, checkpoint=None, trace=None, *, resume=False, trace_blocks=False):
+    inspection = _Inspection(path, digest, trace, trace_blocks)
     steps = inspection.steps()
     if resume:
         previous = StageResult.read(checkpoint, digest)
@@ -321,8 +328,11 @@ def main():
     resume = bool(extra and extra[-1] == "--resume")
     if resume:
         extra.pop()
+    trace_blocks = bool(extra and extra[-1] == "--trace-blocks")
+    if trace_blocks:
+        extra.pop()
     trace = json.loads(Path(extra[0]).read_text(encoding="utf-8")) if extra else None
-    inspect(Path(sample), sha256, Path(dest), trace, resume=resume)
+    inspect(Path(sample), sha256, Path(dest), trace, resume=resume, trace_blocks=trace_blocks)
 
 
 if __name__ == "__main__":

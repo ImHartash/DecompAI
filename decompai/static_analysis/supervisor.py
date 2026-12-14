@@ -49,7 +49,7 @@ def snapshot(source, target):
     return digest.hexdigest(), size
 
 
-def parse_in_worker(sample, digest, directory, trace=None, *, retry=False):
+def parse_in_worker(sample, digest, directory, trace=None, *, retry=False, trace_blocks=False):
     result = directory / RESULT_FILE
     result.unlink(missing_ok=True)
     # Load the same project as the parent, including when launched from a checkout.
@@ -63,6 +63,8 @@ def parse_in_worker(sample, digest, directory, trace=None, *, retry=False):
         trace_file = directory / "trace.json"
         trace_file.write_text(json.dumps(trace), encoding="utf-8")
         command.append(str(trace_file))
+    if trace_blocks:
+        command.append("--trace-blocks")
     deadline = time.monotonic() + WORKER_SECONDS
     try:
         _run_worker(command, directory, deadline)

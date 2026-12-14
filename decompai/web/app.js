@@ -11,7 +11,7 @@ const stageNames = [
   ["strings", "Строки файла", "ASCII / UTF-16"],
   ["disassembly", "Дизассемблирование", "ASM"],
   ["code_features", "Константы и возможности кода", "STATIC"],
-  ["threat_classification", "Определение типа угрозы", "STATIC"],
+  ["threat_classification", "Определение типа угрозы", "DecompAI"],
   ["ghidra", "Углублённый разбор", "Ghidra"],
   ["sandbox", "Песочница Speakeasy", "Эмуляция"],
 ];
@@ -156,12 +156,18 @@ function showDetection() {
   if (report?.findings.length) {
     const list = element("div", undefined, "finding");
     for (const finding of report.findings) {
+      if (finding.rule === "SANDBOX_EVENT" && finding.kind === "observation") continue;
       const line = element("div", undefined, "finding-body");
       const button = element("button", finding.rule + " →", "proof-link");
       button.onclick = () => jumpToFinding(finding.id);
       if (finding.family) line.append(element("strong", finding.family + " "));
       line.append(button, element("span", finding.strength, "tag"), element("p", finding.description));
       list.append(line);
+    }
+    if (sandbox?.evidence_ids?.length) {
+      const link = element("button", "Наблюдения Speakeasy · " + sandbox.evidence_ids.length + " →", "proof-link");
+      link.onclick = () => usePanel("evidence");
+      list.append(link);
     }
     matches.append(list);
   }
@@ -246,18 +252,34 @@ function showEvidence() {
   if (!report) return list.append(empty("После проверки здесь появятся сработавшие правила и связанные с ними байты."));
   if (!report.findings.length) return list.append(empty("В отчёте нет находок. " + report.reason));
   const evidence = new Map(report.evidence.map(e => [e.id, e]));
+  const origins = {static: "Статический анализ", emulation: "Эмуляция Speakeasy",
+    external_telemetry: "Внешняя телеметрия"};
   for (const finding of report.findings) {
     const card = element("details", undefined, "finding");
     card.id = "proof-" + finding.id;
-    const title = element("summary", finding.id + " · " + finding.rule);
+    const event = finding.kind === "observation" && evidence.get(finding.evidence_ids[0]);
+    const label = event ? [event.record_id, event.fact, event.mode, event.subject].filter(Boolean).join(" · ") : finding.rule;
+    const title = element("summary", finding.id + " · " + label);
     title.append(element("span", finding.strength, "tag"));
     const body = element("div", undefined, "finding-body");
     body.append(element("p", finding.description));
     for (const ref of finding.evidence_ids) {
       const ev = evidence.get(ref);
       const proof = element("div", undefined, "proof");
-      proof.append(element("b", ev.id + " · " + ev.source), element("p", ev.fact));
+      proof.append(element("b", [ev.id, origins[ev.provenance], ev.source].filter(Boolean).join(" · ")), element("p", ev.fact));
       const coord = [];
+      if (ev.type === "event") {
+        proof.append(element("p", [ev.record_id, ev.mode, ev.subject].filter(Boolean).join(" · ")));
+        for (const [key, name] of [["run_id", "Запуск"], ["run", "Проход"], ["pid", "PID"], ["tid", "TID"],
+          ["module_name", "Модуль"], ["module_sha256", "SHA-256 модуля"], ["requested_access", "Доступ"],
+          ["result", "Результат по журналу"], ["import_call", "Статическая ссылка на импорт"]]) {
+          if (ev[key] != null) proof.append(element("small", name + " · " + ev[key]));
+        }
+        if (ev.static_evidence_ids?.length) proof.append(element("small", "Статические доказательства · " + ev.static_evidence_ids.join(", ")));
+        if (ev.instruction_va != null) coord.push("VA " + hex(ev.instruction_va));
+        if (ev.module_base != null) coord.push("База " + hex(ev.module_base));
+        if (ev.function_rva != null) coord.push("RVA функции " + hex(ev.function_rva));
+      }
       if (ev.offset != null) coord.push("Смещение " + hex(ev.offset));
       if (ev.rva != null) coord.push("RVA " + hex(ev.rva));
       if (ev.section) coord.push("Секция " + ev.section);
@@ -296,7 +318,7 @@ function showHeuristic() {
   if (rating) {
     const details = element("details");
     details.append(element("summary", "Из чего складывается рейтинг · методика v" + rating.version));
-    details.append(empty("Повторения в одной группе не суммируются. Для YARA учитывается наибольший вес. Сведения о процессах и путях Windows доступны только из журнала событий."));
+    details.append(empty("Повторения в одной группе не суммируются. Для YARA и повторных наблюдений одного действия учитывается наибольший вес."));
     if (!rating.contributions.length) details.append(empty("Баллы по доступным проверкам не начислены. Это не заключение о безопасности файла."));
     for (const item of rating.contributions) {
       const row = element("div", undefined, "score-row");

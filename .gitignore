@@ -18,6 +18,7 @@ pip-wheel-metadata/
 
 # DecompAI run reports and temporary analysis files
 out/
+/dll exe samples/
 *.tmp
 *.partial
 

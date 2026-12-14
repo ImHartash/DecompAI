@@ -1,6 +1,9 @@
 """Format an assembled analysis report for export."""
 import json
 
+PROVENANCE = {"static": "Статический анализ", "emulation": "Эмуляция Speakeasy",
+              "external_telemetry": "Внешняя телеметрия"}
+
 
 def formatted_json(value):
     # PostgreSQL JSONB does not retain object key order. Both backends must
@@ -32,7 +35,7 @@ def asm_lines(ev):
 
 
 def describe(report):
-    lines = ["DecompAI | статический анализ", "Файл: " + safe(report["filename"]),
+    lines = ["DecompAI | анализ файла", "Файл: " + safe(report["filename"]),
              "SHA-256: " + (report["sha256"] or "не вычислен"),
              "Результат: " + report["verdict"],
              "Решение: " + report["route"] + " — " + safe(report["reason"]),
@@ -132,7 +135,7 @@ def describe(report):
         for ref in finding["evidence_ids"]:
             ev = evidence[ref]
             coords = []
-            for key in ("rva", "offset"):
+            for key in ("rva", "offset", "function_rva", "instruction_va", "module_base"):
                 if ev.get(key) is not None:
                     coords.append(f"{key}=0x{ev[key]:x}")
             if ev.get("length") is not None:
@@ -141,8 +144,16 @@ def describe(report):
                 coords.append("секция=" + safe(ev["section"]))
             if ev.get("record_id"):
                 coords.append("событие=" + safe(ev["record_id"]))
-            lines.append(f"  {ref}  {safe(ev['fact'])}  {' '.join(coords)}".rstrip())
+            source = PROVENANCE.get(ev.get("provenance"), "")
+            lines.append(f"  {ref}  {source} · {safe(ev['source'])}  {safe(ev['fact'])}  {' '.join(coords)}".rstrip())
             if ev["type"] == "event":
+                for key, label in (("run_id", "Запуск"), ("run", "Проход"), ("pid", "PID"), ("tid", "TID"),
+                                   ("module_name", "Модуль"), ("module_sha256", "SHA-256 модуля"),
+                                   ("import_call", "Статическая ссылка на импорт")):
+                    if ev.get(key) is not None:
+                        lines.append("    " + label + ": " + safe(ev[key]))
+                if ev.get("static_evidence_ids"):
+                    lines.append("    Связанные статические доказательства: " + ", ".join(ev["static_evidence_ids"]))
                 for key, label in (("subject", "Объект"), ("requested_access", "Запрошенный доступ"),
                                    ("result", "Результат по журналу"), ("mode", "Режим записи")):
                     lines.append("    " + label + ": " + safe(ev.get(key, "не указан")))
