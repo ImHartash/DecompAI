@@ -8,11 +8,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from .errors import ArtifactStorageError
 from .pipeline import analyze
+from .report_store import ReportStore
 from .sandbox.emulator import check_environment
 from .static_analysis.supervisor import MAX_BYTES
 from .ghidra import availability
 from .ghidra.functions import decompile, load_request
+from .ghidra.projects import ProjectSession
 
 WEB = Path(__file__).with_name("web")
 ASSETS = {
@@ -37,10 +40,21 @@ def sandbox_mime(name):
 
 
 class LocalServer(ThreadingHTTPServer):
-    def __init__(self, port, out):
+    def __init__(self, port, out, *, reuse_ghidra_project=False):
+        self.ghidra_session = ProjectSession() if reuse_ghidra_project else None
         super().__init__(("127.0.0.1", port), Handler)
         self.out = out.resolve()
+        self.reports = ReportStore(self.out)
         self.analysis_slot = threading.BoundedSemaphore(1)
+
+    def service_actions(self):
+        if self.ghidra_session:
+            self.ghidra_session.expire()
+
+    def server_close(self):
+        super().server_close()
+        if self.ghidra_session:
+            self.ghidra_session.close()
 
 
 class Handler(BaseHTTPRequestHandler):
@@ -91,8 +105,8 @@ class Handler(BaseHTTPRequestHandler):
             if match:
                 run_id, name = match.groups()
                 try:
-                    body = (self.server.out / run_id / name).read_bytes()
-                except OSError:
+                    body = self.server.reports.export(run_id, name)
+                except (OSError, ValueError):
                     self.error(404, "Отчёт недоступен.")
                     return
                 self.reply(200, body, "application/json" if name == "report.json" else "text/plain", name)
@@ -125,14 +139,6 @@ class Handler(BaseHTTPRequestHandler):
         if size > MAX_BYTES:
             return self.error(413, "Файл превышает лимит 32 МиБ.")
         function_request = self.path == "/api/decompile"
-        if function_request:
-            try:
-                original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
-                                             self.headers.get("X-Function-RVA", ""))
-            except FileNotFoundError:
-                return self.error(404, "Исходный отчёт недоступен. Повторите углублённый анализ.")
-            except (ValueError, OSError):
-                return self.error(400, "Отчёт или RVA недоступны. Выберите внутреннюю функцию из углублённого отчёта.")
         if self.headers.get("X-Analysis-Profile", "standard") != "standard":
             return self.error(400, "Неизвестный профиль анализа.")
         mode = self.headers.get("X-Analysis-Mode", "quick")
@@ -149,6 +155,14 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.analysis_slot.acquire(blocking=False):
             return self.error(409, "Идёт другой анализ. Повторите загрузку после его завершения.")
         try:
+            if function_request:
+                try:
+                    original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
+                                                 self.headers.get("X-Function-RVA", ""))
+                except FileNotFoundError:
+                    return self.error(404, "Исходный отчёт недоступен. Повторите углублённый анализ.")
+                except (ValueError, OSError):
+                    return self.error(400, "Отчёт или RVA недоступны. Выберите внутреннюю функцию из углублённого отчёта.")
             with tempfile.TemporaryDirectory(prefix="decompai-upload-") as tmp:
                 path = Path(tmp) / "upload.bin"
                 with path.open("xb") as stream:
@@ -160,16 +174,16 @@ class Handler(BaseHTTPRequestHandler):
                         stream.write(block)
                         remaining -= len(block)
                 if function_request:
-                    # Reload under the shared slot so concurrent requests cannot
-                    # overwrite function code saved by an earlier request.
-                    original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
-                                                 self.headers.get("X-Function-RVA", ""))
-                    report = decompile(path, original, rva, Path(tmp), self.server.out)
+                    report = decompile(path, original, rva, Path(tmp), self.server.out,
+                                       ghidra_session=self.server.ghidra_session)
                 else:
                     report, _ = analyze(path, self.server.out, display_name=filename,
-                                        deep=mode == "deep", sandbox=sandbox == "1")
+                                        deep=mode == "deep", sandbox=sandbox == "1",
+                                        ghidra_session=self.server.ghidra_session)
         except ValueError as exc:
             return self.error(400, str(exc))
+        except ArtifactStorageError as exc:
+            return self.error(503, str(exc))
         except OSError:
             return self.error(500, "Не удалось прочитать загрузку или сохранить отчёт.")
         except Exception as exc:  # Unexpected analyzer failure must still answer the page.
@@ -180,8 +194,8 @@ class Handler(BaseHTTPRequestHandler):
         self.reply(200, json.dumps(report, ensure_ascii=False).encode())
 
 
-def serve(port, out, open_browser=True):
-    with LocalServer(port, out) as server:
+def serve(port, out, open_browser=True, *, reuse_ghidra_project=False):
+    with LocalServer(port, out, reuse_ghidra_project=reuse_ghidra_project) as server:
         url = f"http://127.0.0.1:{server.server_port}/"
         print(f"DecompAI · {url}  (Ctrl+C для остановки)", flush=True)
         if open_browser:

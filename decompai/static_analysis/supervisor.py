@@ -12,10 +12,17 @@ from pathlib import Path
 
 import psutil
 
+from .stages import StageResult
+
 
 MAX_BYTES = 32 * 1024 * 1024
 MAX_RSS = 480 * 1024 * 1024
 WORKER_SECONDS = 15
+RESULT_FILE = "parsed.json"
+
+
+class _WorkerExited(RuntimeError):
+    """Unexpected exit, as distinct from the supervisor enforcing a limit."""
 
 
 def snapshot(source, target):
@@ -42,8 +49,9 @@ def snapshot(source, target):
     return digest.hexdigest(), size
 
 
-def parse_in_worker(sample, digest, directory, trace=None):
-    result = directory / "parsed.json"
+def parse_in_worker(sample, digest, directory, trace=None, *, retry=False, trace_blocks=False):
+    result = directory / RESULT_FILE
+    result.unlink(missing_ok=True)
     # Load the same project as the parent, including when launched from a checkout.
     # Isolated mode keeps the temporary working directory off the import path.
     package_root = Path(__file__).resolve().parents[2]
@@ -55,6 +63,25 @@ def parse_in_worker(sample, digest, directory, trace=None):
         trace_file = directory / "trace.json"
         trace_file.write_text(json.dumps(trace), encoding="utf-8")
         command.append(str(trace_file))
+    if trace_blocks:
+        command.append("--trace-blocks")
+    deadline = time.monotonic() + WORKER_SECONDS
+    try:
+        _run_worker(command, directory, deadline)
+    except _WorkerExited:
+        if not retry:
+            raise
+        previous = StageResult.recover(result, digest)
+        if previous is None or previous.next_stage is None or time.monotonic() >= deadline:
+            raise
+        _run_worker([*command, "--resume"], directory, deadline)
+    checkpoint = StageResult.read(result, digest)
+    if checkpoint.next_stage is not None:
+        raise RuntimeError("Статический анализ прерван после этапа " + checkpoint.stage + ".")
+    return checkpoint.report
+
+
+def _run_worker(command, directory, deadline):
     with tempfile.TemporaryFile() as errors, subprocess.Popen(
             command, cwd=directory, stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL, stderr=errors) as child:
@@ -63,7 +90,6 @@ def parse_in_worker(sample, digest, directory, trace=None):
                 proc = psutil.Process(child.pid)
             except psutil.NoSuchProcess:
                 proc = None
-            deadline = time.monotonic() + WORKER_SECONDS
             while proc is not None and child.poll() is None:
                 try:
                     if proc.memory_info().rss > MAX_RSS:
@@ -74,18 +100,15 @@ def parse_in_worker(sample, digest, directory, trace=None):
                     raise RuntimeError("Истекло время статического анализа.")
                 time.sleep(0.025)
             code = child.wait()
-            if code != 0 or not result.is_file():
+            if code != 0:
                 if code < 0 and os.name == "posix":
                     cause = f"сигнал {signal.strsignal(-code) or -code} ({-code})"
-                elif code:
-                    cause = f"код выхода {code}"
                 else:
-                    cause = "процесс не создал parsed.json"
+                    cause = f"код выхода {code}"
                 errors.seek(max(0, errors.seek(0, os.SEEK_END) - 4096))
                 detail = errors.read(4096).decode("utf-8", "replace").strip()
-                raise RuntimeError(f"Сбой статического анализа ({cause})." +
-                                   ("\n" + detail if detail else ""))
-            return json.loads(result.read_text(encoding="utf-8"))
+                raise _WorkerExited(f"Сбой статического анализа ({cause})." +
+                                    ("\n" + detail if detail else ""))
         finally:
             if child.poll() is None:
                 child.kill()

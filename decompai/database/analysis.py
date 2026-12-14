@@ -125,7 +125,6 @@ def save_analysis(report):
             snapshot["database"] = dict(state, storage="saved")
             conn.execute("""
                 INSERT INTO analysis_runs(run_id,sha256,report) VALUES(%s,%s,%s)
-                ON CONFLICT(run_id) DO NOTHING
             """, (report["run_id"], report["sha256"], Jsonb(snapshot)))
             for finding in report["findings"]:
                 family = finding.get("family")
@@ -135,6 +134,8 @@ def save_analysis(report):
                         ON CONFLICT DO NOTHING
                     """, (report["sha256"], str(family), finding["rule"],
                           finding["source"], finding["strength"]))
+    except psycopg.errors.UniqueViolation as exc:
+        raise FileExistsError("Запуск с таким идентификатором уже сохранён.") from exc
     except (psycopg.Error, OSError, ValueError, TypeError):
         report["database"]["storage"] = "failed"
         report["database"]["hash_registration"] = dict(status="failed",

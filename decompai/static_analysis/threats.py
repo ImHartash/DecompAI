@@ -213,7 +213,7 @@ def inspect(report):
     stages = report["stages"]
     status = "skipped" if report.get("input_status") != "supported" else (
         "completed" if all(stages.get(key) == "completed" for key in ("imports", "threat_strings"))
-        and stages.get("code_features", "completed") == "completed"
+        and stages.get("code_features", "completed") == "completed" and not report.get("static_error")
         else "partial")
     stages["threat_classification"] = status
     report["threat_classification"] = dict(version=VERSION, method="static-capability-rules",
@@ -275,7 +275,7 @@ def inspect(report):
         refs = evidence_for(matched)
         add_finding(report, "STATIC_TYPE_" + category.upper(), "heuristic",
                     "Сочетание признаков: " + "; ".join(labels[key] for key in matched)
-                    + ". Тип предположительный; выполнение не наблюдалось.", refs,
+                    + ". Тип предположительный. Статические признаки не доказывают выполнение.", refs,
                     source=SOURCE, version=VERSION, scope="static-capabilities", category=category,
                     classification_method="static-capability-rules",
                     capabilities=list(matched), capability_labels=[labels[key] for key in matched])

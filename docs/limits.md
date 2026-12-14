@@ -20,20 +20,26 @@ python3 scripts/generate_limits.py --check
 | `matches[:8]` | встроенный предел | [L67](../decompai/call_graph/__init__.py#L67) |
 | `calls[:12]` | встроенный предел | [L68](../decompai/call_graph/__init__.py#L68) |
 
+## decompai/correlation/observations.py
+
+| Параметр / выражение | Значение | Источник |
+|---|---|---|
+| `len(path) >= 256` | встроенный предел | [L53](../decompai/correlation/observations.py#L53) |
+
 ## decompai/correlation/trace.py
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
 | `MAX_TRACE_BYTES` | 262144 | [L9](../decompai/correlation/trace.py#L9) |
 | `MAX_EVENTS` | 128 | [L10](../decompai/correlation/trace.py#L10) |
-| `0 < len(value) <= 256` | встроенный предел | [L46](../decompai/correlation/trace.py#L46) |
+| `0 < len(value) <= 256` | встроенный предел | [L48](../decompai/correlation/trace.py#L48) |
 
 ## decompai/database/connection.py
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `connect_timeout=3` | встроенный предел | [L77](../decompai/database/connection.py#L77) |
-| `options="-c statement_timeout=" + ("0" if importing else "10000"))` | настройка ресурса | [L78](../decompai/database/connection.py#L78) |
+| `connect_timeout=3` | встроенный предел | [L86](../decompai/database/connection.py#L86) |
+| `options="-c statement_timeout=" + ("0" if importing else "10000"))` | настройка ресурса | [L87](../decompai/database/connection.py#L87) |
 
 ## decompai/database/ghidra_cache.py
 
@@ -56,10 +62,10 @@ python3 scripts/generate_limits.py --check
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `MAX_RESULT` | 8388608 | [L14](../decompai/ghidra/__init__.py#L14) |
-| `env["GHIDRA_HEADLESS_MAXMEM"] = "1024M"` | настройка ресурса | [L97](../decompai/ghidra/__init__.py#L97) |
-| `"-analysisTimeoutPerFile", "50", "-max-cpu", "2", "-deleteProject"]` | настройка ресурса | [L108](../decompai/ghidra/__init__.py#L108) |
-| `max(0, log.stat().st_size - 16384)` | ограничение диапазона | [L132](../decompai/ghidra/__init__.py#L132) |
+| `MAX_RESULT` | 8388608 | [L16](../decompai/ghidra/__init__.py#L16) |
+| `"-loader-libraryLoadDepth", "0", "-analysisTimeoutPerFile", "50"])` | настройка ресурса | [L65](../decompai/ghidra/__init__.py#L65) |
+| `env["GHIDRA_HEADLESS_MAXMEM"] = "1024M"` | настройка ресурса | [L180](../decompai/ghidra/__init__.py#L180) |
+| `max(0, log.stat().st_size - 16384)` | ограничение диапазона | [L192](../decompai/ghidra/__init__.py#L192) |
 
 ## decompai/ghidra/process.py
 
@@ -70,37 +76,44 @@ python3 scripts/generate_limits.py --check
 | `MAX_LOG` | 1048576 | [L12](../decompai/ghidra/process.py#L12) |
 | `timeout=5` | встроенный предел | [L33](../decompai/ghidra/process.py#L33) |
 
+## decompai/ghidra/projects.py
+
+| Параметр / выражение | Значение | Источник |
+|---|---|---|
+| `IDLE_SECONDS` | 900 | [L12](../decompai/ghidra/projects.py#L12) |
+| `MAX_PROJECT_BYTES` | 268435456 | [L13](../decompai/ghidra/projects.py#L13) |
+
 ## decompai/ghidra/scripts/DecompAIExport.java
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
 | `private String bounded(String s) { return s == null ? "" : s.substring(0, Math.min(s.length(), 512)); }` | встроенный предел | [L18](../decompai/ghidra/scripts/DecompAIExport.java#L18) |
-| `if (functions.size() >= 20000) {` | встроенный предел | [L40](../decompai/ghidra/scripts/DecompAIExport.java#L40) |
-| `while (insns.hasNext() && instructions < 100000 && calls < 20000) {` | встроенный предел | [L54](../decompai/ghidra/scripts/DecompAIExport.java#L54) |
-| `if (calls >= 20000) break;` | встроенный предел | [L62](../decompai/ghidra/scripts/DecompAIExport.java#L62) |
-| `if (instructions >= 100000 &#124;&#124; calls >= 20000) limits.add("Проверка кода достигла лимита инструкций или ссылок вызовов.");` | встроенный предел | [L85](../decompai/ghidra/scripts/DecompAIExport.java#L85) |
+| `if (functions.size() >= 20000) {` | встроенный предел | [L43](../decompai/ghidra/scripts/DecompAIExport.java#L43) |
+| `while (insns.hasNext() && instructions < 100000 && calls < 20000) {` | встроенный предел | [L57](../decompai/ghidra/scripts/DecompAIExport.java#L57) |
+| `if (calls >= 20000) break;` | встроенный предел | [L65](../decompai/ghidra/scripts/DecompAIExport.java#L65) |
+| `if (instructions >= 100000 &#124;&#124; calls >= 20000) limits.add("Проверка кода достигла лимита инструкций или ссылок вызовов.");` | встроенный предел | [L88](../decompai/ghidra/scripts/DecompAIExport.java#L88) |
 
 ## decompai/ghidra/scripts/DecompAIFunction.java
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `while (instructions.hasNext() && assembly.size() < 4096) {` | встроенный предел | [L44](../decompai/ghidra/scripts/DecompAIFunction.java#L44) |
-| `DecompileResults decomp = decompiler.decompileFunction(fn, 15, monitor);` | встроенный предел | [L61](../decompai/ghidra/scripts/DecompAIFunction.java#L61) |
-| `row.addProperty("decompiled", code.substring(0, Math.min(64000, code.length())));` | встроенный предел | [L64](../decompai/ghidra/scripts/DecompAIFunction.java#L64) |
+| `while (instructions.hasNext() && assembly.size() < 4096) {` | встроенный предел | [L47](../decompai/ghidra/scripts/DecompAIFunction.java#L47) |
+| `DecompileResults decomp = decompiler.decompileFunction(fn, 15, monitor);` | встроенный предел | [L64](../decompai/ghidra/scripts/DecompAIFunction.java#L64) |
+| `row.addProperty("decompiled", code.substring(0, Math.min(64000, code.length())));` | встроенный предел | [L67](../decompai/ghidra/scripts/DecompAIFunction.java#L67) |
 
 ## decompai/heuristics.py
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `list(dict.fromkeys(item['facts'] + list(facts)))[:16]` | встроенный предел | [L70](../decompai/heuristics.py#L70) |
-| `len(finding.get('capabilities', [])) >= 2` | встроенный предел | [L99](../decompai/heuristics.py#L99) |
-| `max(30, min(100, weight))` | ограничение диапазона | [L119](../decompai/heuristics.py#L119) |
-| `min(100, weight)` | ограничение диапазона | [L119](../decompai/heuristics.py#L119) |
-| `section['raw_size'] >= 4096` | встроенный предел | [L123](../decompai/heuristics.py#L123) |
-| `max(0, min(100, raw))` | ограничение диапазона | [L141](../decompai/heuristics.py#L141) |
-| `min(100, raw)` | ограничение диапазона | [L141](../decompai/heuristics.py#L141) |
-| `coverage=dict(completed=completed, total=len(checks), gaps=gaps, status='limited' if gaps or constraints else 'completed', constraints=constraints[:30])` | встроенный предел | [L145](../decompai/heuristics.py#L145) |
-| `constraints[:30]` | встроенный предел | [L147](../decompai/heuristics.py#L147) |
+| `list(dict.fromkeys(item['facts'] + list(facts)))[:16]` | встроенный предел | [L109](../decompai/heuristics.py#L109) |
+| `len(finding.get('capabilities', [])) >= 2` | встроенный предел | [L152](../decompai/heuristics.py#L152) |
+| `max(30, min(100, weight))` | ограничение диапазона | [L172](../decompai/heuristics.py#L172) |
+| `min(100, weight)` | ограничение диапазона | [L172](../decompai/heuristics.py#L172) |
+| `section['raw_size'] >= 4096` | встроенный предел | [L176](../decompai/heuristics.py#L176) |
+| `max(0, min(100, raw))` | ограничение диапазона | [L200](../decompai/heuristics.py#L200) |
+| `min(100, raw)` | ограничение диапазона | [L200](../decompai/heuristics.py#L200) |
+| `coverage=dict(completed=completed, total=len(checks), gaps=gaps, status='limited' if gaps or constraints else 'completed', constraints=constraints[:30])` | встроенный предел | [L204](../decompai/heuristics.py#L204) |
+| `constraints[:30]` | встроенный предел | [L206](../decompai/heuristics.py#L206) |
 
 ## decompai/sandbox/backend.py
 
@@ -164,16 +177,16 @@ python3 scripts/generate_limits.py --check
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `len(raw) > 4 * 1024 * 1024` | встроенный предел | [L113](../decompai/sandbox/normalize.py#L113) |
-| `sum((1 for b in head if 32 <= b < 127 or b in (9, 10, 13))) >= len(head) * 0.8` | встроенный предел | [L122](../decompai/sandbox/normalize.py#L122) |
-| `value[:16]` | встроенный предел | [L160](../decompai/sandbox/normalize.py#L160) |
-| `(ev.get('args') or [])[:16]` | встроенный предел | [L163](../decompai/sandbox/normalize.py#L163) |
-| `api_calls < 5` | встроенный предел | [L421](../decompai/sandbox/normalize.py#L421) |
-| `timing[:8]` | встроенный предел | [L425](../decompai/sandbox/normalize.py#L425) |
-| `probing[:8]` | встроенный предел | [L428](../decompai/sandbox/normalize.py#L428) |
-| `api_calls >= 10` | встроенный предел | [L437](../decompai/sandbox/normalize.py#L437) |
-| `dropped[:16]` | встроенный предел | [L567](../decompai/sandbox/normalize.py#L567) |
-| `len(text) == 64` | встроенный предел | [L597](../decompai/sandbox/normalize.py#L597) |
+| `len(raw) > 4 * 1024 * 1024` | встроенный предел | [L123](../decompai/sandbox/normalize.py#L123) |
+| `sum((1 for b in head if 32 <= b < 127 or b in (9, 10, 13))) >= len(head) * 0.8` | встроенный предел | [L132](../decompai/sandbox/normalize.py#L132) |
+| `value[:16]` | встроенный предел | [L170](../decompai/sandbox/normalize.py#L170) |
+| `(ev.get('args') or [])[:16]` | встроенный предел | [L173](../decompai/sandbox/normalize.py#L173) |
+| `api_calls < 5` | встроенный предел | [L431](../decompai/sandbox/normalize.py#L431) |
+| `timing[:8]` | встроенный предел | [L435](../decompai/sandbox/normalize.py#L435) |
+| `probing[:8]` | встроенный предел | [L438](../decompai/sandbox/normalize.py#L438) |
+| `api_calls >= 10` | встроенный предел | [L447](../decompai/sandbox/normalize.py#L447) |
+| `dropped[:16]` | встроенный предел | [L577](../decompai/sandbox/normalize.py#L577) |
+| `len(text) == 64` | встроенный предел | [L607](../decompai/sandbox/normalize.py#L607) |
 
 ## decompai/sandbox/report.py
 
@@ -234,9 +247,9 @@ python3 scripts/generate_limits.py --check
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `MAX_INSTRUCTIONS` | 4096 | [L13](../decompai/static_analysis/disasm.py#L13) |
-| `MAX_SITES` | 8 | [L14](../decompai/static_analysis/disasm.py#L14) |
-| `MAX_TLS_CALLBACKS` | 128 | [L15](../decompai/static_analysis/disasm.py#L15) |
+| `MAX_INSTRUCTIONS` | 4096 | [L14](../decompai/static_analysis/disasm.py#L14) |
+| `MAX_SITES` | 8 | [L15](../decompai/static_analysis/disasm.py#L15) |
+| `MAX_TLS_CALLBACKS` | 128 | [L16](../decompai/static_analysis/disasm.py#L16) |
 | `len(directories) <= 9` | встроенный предел | [L23](../decompai/static_analysis/disasm.py#L23) |
 | `pointer_size == 4` | встроенный предел | [L29](../decompai/static_analysis/disasm.py#L29) |
 | `pointer_size == 4` | встроенный предел | [L30](../decompai/static_analysis/disasm.py#L30) |
@@ -272,24 +285,24 @@ python3 scripts/generate_limits.py --check
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
 | `len(result) >= 200` | встроенный предел | [L48](../decompai/static_analysis/properties.py#L48) |
-| `subprocess.run([str(file_tool), '-b', '--', str(path)], capture_output=True, text=True, errors='replace', timeout=2, check=True).stdout.strip()[:1000]` | встроенный предел | [L61](../decompai/static_analysis/properties.py#L61) |
-| `timeout=2` | встроенный предел | [L63](../decompai/static_analysis/properties.py#L63) |
-| `len(details['indicators']) == 200` | встроенный предел | [L73](../decompai/static_analysis/properties.py#L73) |
-| `exports.symbols[:512]` | встроенный предел | [L108](../decompai/static_analysis/properties.py#L108) |
-| `len(exports.symbols) > 512` | встроенный предел | [L111](../decompai/static_analysis/properties.py#L111) |
-| `len(info['resources']) >= 512` | встроенный предел | [L120](../decompai/static_analysis/properties.py#L120) |
-| `min(size, 64 * 1024)` | ограничение диапазона | [L129](../decompai/static_analysis/properties.py#L129) |
-| `len(directories) > 4` | встроенный предел | [L141](../decompai/static_analysis/properties.py#L141) |
-| `pe.get_warnings()[:32]` | встроенный предел | [L148](../decompai/static_analysis/properties.py#L148) |
+| `subprocess.run([str(file_tool), '-b', '--', str(path)], capture_output=True, text=True, errors='replace', timeout=2, check=True).stdout.strip()[:1000]` | встроенный предел | [L66](../decompai/static_analysis/properties.py#L66) |
+| `timeout=2` | встроенный предел | [L68](../decompai/static_analysis/properties.py#L68) |
+| `len(details['indicators']) == 200` | встроенный предел | [L77](../decompai/static_analysis/properties.py#L77) |
+| `exports.symbols[:512]` | встроенный предел | [L112](../decompai/static_analysis/properties.py#L112) |
+| `len(exports.symbols) > 512` | встроенный предел | [L115](../decompai/static_analysis/properties.py#L115) |
+| `len(info['resources']) >= 512` | встроенный предел | [L124](../decompai/static_analysis/properties.py#L124) |
+| `min(size, 64 * 1024)` | ограничение диапазона | [L133](../decompai/static_analysis/properties.py#L133) |
+| `len(directories) > 4` | встроенный предел | [L145](../decompai/static_analysis/properties.py#L145) |
+| `pe.get_warnings()[:32]` | встроенный предел | [L152](../decompai/static_analysis/properties.py#L152) |
 
 ## decompai/static_analysis/supervisor.py
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `MAX_BYTES` | 33554432 | [L16](../decompai/static_analysis/supervisor.py#L16) |
-| `MAX_RSS` | 503316480 | [L17](../decompai/static_analysis/supervisor.py#L17) |
-| `WORKER_SECONDS` | 15 | [L18](../decompai/static_analysis/supervisor.py#L18) |
-| `max(0, errors.seek(0, os.SEEK_END) - 4096)` | ограничение диапазона | [L84](../decompai/static_analysis/supervisor.py#L84) |
+| `MAX_BYTES` | 33554432 | [L18](../decompai/static_analysis/supervisor.py#L18) |
+| `MAX_RSS` | 503316480 | [L19](../decompai/static_analysis/supervisor.py#L19) |
+| `WORKER_SECONDS` | 15 | [L20](../decompai/static_analysis/supervisor.py#L20) |
+| `max(0, errors.seek(0, os.SEEK_END) - 4096)` | ограничение диапазона | [L108](../decompai/static_analysis/supervisor.py#L108) |
 
 ## decompai/static_analysis/threats.py
 
@@ -303,37 +316,37 @@ python3 scripts/generate_limits.py --check
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `matches[:100]` | встроенный предел | [L34](../decompai/static_analysis/worker.py#L34) |
-| `len(report['evidence']) >= 1000` | встроенный предел | [L35](../decompai/static_analysis/worker.py#L35) |
-| `string.instances[:8]` | встроенный предел | [L40](../decompai/static_analysis/worker.py#L40) |
-| `len(report['evidence']) >= 1000` | встроенный предел | [L41](../decompai/static_analysis/worker.py#L41) |
-| `data[key[0]:key[0] + min(48, key[1])]` | встроенный предел | [L45](../decompai/static_analysis/worker.py#L45) |
-| `min(48, key[1])` | ограничение диапазона | [L45](../decompai/static_analysis/worker.py#L45) |
-| `len(raw) >= 2` | встроенный предел | [L46](../decompai/static_analysis/worker.py#L46) |
-| `raw[1::2]` | встроенный предел | [L46](../decompai/static_analysis/worker.py#L46) |
-| `len(string.instances) > 8` | встроенный предел | [L56](../decompai/static_analysis/worker.py#L56) |
-| `timeout=6` | встроенный предел | [L130](../decompai/static_analysis/worker.py#L130) |
-| `len(matches) > 100` | встроенный предел | [L133](../decompai/static_analysis/worker.py#L133) |
-| `len(result['evidence']) >= 1000` | встроенный предел | [L133](../decompai/static_analysis/worker.py#L133) |
-| `pe.get_warnings()[:32]` | встроенный предел | [L188](../decompai/static_analysis/worker.py#L188) |
+| `matches[:100]` | встроенный предел | [L36](../decompai/static_analysis/worker.py#L36) |
+| `len(report['evidence']) >= 1000` | встроенный предел | [L37](../decompai/static_analysis/worker.py#L37) |
+| `string.instances[:8]` | встроенный предел | [L42](../decompai/static_analysis/worker.py#L42) |
+| `len(report['evidence']) >= 1000` | встроенный предел | [L43](../decompai/static_analysis/worker.py#L43) |
+| `data[key[0]:key[0] + min(48, key[1])]` | встроенный предел | [L47](../decompai/static_analysis/worker.py#L47) |
+| `min(48, key[1])` | ограничение диапазона | [L47](../decompai/static_analysis/worker.py#L47) |
+| `len(raw) >= 2` | встроенный предел | [L48](../decompai/static_analysis/worker.py#L48) |
+| `raw[1::2]` | встроенный предел | [L48](../decompai/static_analysis/worker.py#L48) |
+| `len(string.instances) > 8` | встроенный предел | [L58](../decompai/static_analysis/worker.py#L58) |
+| `timeout=6` | встроенный предел | [L193](../decompai/static_analysis/worker.py#L193) |
+| `len(matches) > 100` | встроенный предел | [L196](../decompai/static_analysis/worker.py#L196) |
+| `len(result['evidence']) >= 1000` | встроенный предел | [L196](../decompai/static_analysis/worker.py#L196) |
+| `pe.get_warnings()[:32]` | встроенный предел | [L256](../decompai/static_analysis/worker.py#L256) |
 
 ## decompai/ui.py
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `len(filename) > 255` | встроенный предел | [L147](../decompai/ui.py#L147) |
-| `min(remaining, 256 * 1024)` | ограничение диапазона | [L157](../decompai/ui.py#L157) |
+| `len(filename) > 255` | встроенный предел | [L153](../decompai/ui.py#L153) |
+| `min(remaining, 256 * 1024)` | ограничение диапазона | [L171](../decompai/ui.py#L171) |
 
 ## decompai/web/app.js
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `return name.length > 1 && (name.endsWith("a") &#124;&#124; name.endsWith("w")) ? name.slice(0, -1) : name;` | встроенный предел | [L470](../decompai/web/app.js#L470) |
-| `? details.args.slice(0, 2).map(a => (a.name &#124;&#124; "arg") + "=" + (a.display ?? a.value ?? "?")).join(", ")` | встроенный предел | [L530](../decompai/web/app.js#L530) |
-| `return parts.join(" · ").slice(0, 300);` | встроенный предел | [L582](../decompai/web/app.js#L582) |
-| `return order.slice(0, 12).map(action => selected.get(action));` | встроенный предел | [L605](../decompai/web/app.js#L605) |
-| `const top = [...counters.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);` | встроенный предел | [L627](../decompai/web/app.js#L627) |
-| `const shown = groups.slice(0, 800);` | встроенный предел | [L695](../decompai/web/app.js#L695) |
+| `return name.length > 1 && (name.endsWith("a") &#124;&#124; name.endsWith("w")) ? name.slice(0, -1) : name;` | встроенный предел | [L492](../decompai/web/app.js#L492) |
+| `? details.args.slice(0, 2).map(a => (a.name &#124;&#124; "arg") + "=" + (a.display ?? a.value ?? "?")).join(", ")` | встроенный предел | [L552](../decompai/web/app.js#L552) |
+| `return parts.join(" · ").slice(0, 300);` | встроенный предел | [L604](../decompai/web/app.js#L604) |
+| `return order.slice(0, 12).map(action => selected.get(action));` | встроенный предел | [L627](../decompai/web/app.js#L627) |
+| `const top = [...counters.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);` | встроенный предел | [L649](../decompai/web/app.js#L649) |
+| `const shown = groups.slice(0, 800);` | встроенный предел | [L717](../decompai/web/app.js#L717) |
 
 ## decompai/web/call-graph.js
 
@@ -342,8 +355,11 @@ python3 scripts/generate_limits.py --check
 | `function selectCallGraph(graph, root, depth, includeApis, whole = false, limit = 120) {` | встроенный предел | [L5](../decompai/web/call-graph.js#L5) |
 | `edges: visibleEdges.slice(0, 400), totalNodes: levels.size,` | встроенный предел | [L32](../decompai/web/call-graph.js#L32) |
 | `omittedEdges: visibleEdges.length > 400};` | встроенный предел | [L33](../decompai/web/call-graph.js#L33) |
-| `const short = text => text.length > 27 ? text.slice(0, 26) + "…" : text;` | встроенный предел | [L134](../decompai/web/call-graph.js#L134) |
-| `for (const node of matches.slice(0, 20)) {` | встроенный предел | [L265](../decompai/web/call-graph.js#L265) |
-| `if (matches.length > 20) results.append(element("span", "Показаны первые 20 результатов; уточните запрос."));` | встроенный предел | [L270](../decompai/web/call-graph.js#L270) |
-| `const size = Math.max(300, Math.min(3000, old * factor));` | встроенный предел | [L277](../decompai/web/call-graph.js#L277) |
-| `canvas.setAttribute("width", Math.min(viewport.clientWidth, 480 * box.width / box.height));` | встроенный предел | [L289](../decompai/web/call-graph.js#L289) |
+| `function selectSuspiciousCallGraph(graph, root, depth, includeApis, expanded = new Set(), limit = 120) {` | встроенный предел | [L38](../decompai/web/call-graph.js#L38) |
+| `edges: visibleEdges.slice(0, 400), totalNodes: levels.size,` | встроенный предел | [L70](../decompai/web/call-graph.js#L70) |
+| `totalSuspicious: seeds.length, omittedEdges: visibleEdges.length > 400};` | встроенный предел | [L71](../decompai/web/call-graph.js#L71) |
+| `const short = text => text.length > 27 ? text.slice(0, 26) + "…" : text;` | встроенный предел | [L201](../decompai/web/call-graph.js#L201) |
+| `for (const node of matches.slice(0, 20)) {` | встроенный предел | [L346](../decompai/web/call-graph.js#L346) |
+| `if (matches.length > 20) results.append(element("span", "Показаны первые 20 результатов; уточните запрос."));` | встроенный предел | [L351](../decompai/web/call-graph.js#L351) |
+| `const size = Math.max(300, Math.min(3000, old * factor));` | встроенный предел | [L368](../decompai/web/call-graph.js#L368) |
+| `canvas.setAttribute("width", Math.min(viewport.clientWidth, 480 * box.width / box.height));` | встроенный предел | [L380](../decompai/web/call-graph.js#L380) |

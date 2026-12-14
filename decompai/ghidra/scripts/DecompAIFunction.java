@@ -27,7 +27,10 @@ public class DecompAIFunction extends HeadlessScript {
         result.add("limits", limits);
         JsonArray functions = new JsonArray();
         result.add("functions", functions);
-        if (analysisTimeoutOccurred()) limits.add("Автоанализ ограничен 50 секундами.");
+        if (analysisTimeoutOccurred()) {
+            result.addProperty("analysis_timed_out", true);
+            limits.add("Автоанализ ограничен 50 секундами.");
+        }
         Function fn = currentProgram.getFunctionManager().getFunctionAt(currentProgram.getImageBase().add(rva));
         if (fn == null || fn.isExternal()) {
             result.addProperty("error", "Внутренняя функция с указанным начальным RVA не найдена.");

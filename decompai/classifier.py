@@ -6,9 +6,16 @@ CLASSES = {"worm": "червь", "trojan": "троян", "rootkit": "рутки�
            "backdoor": "бэкдор", "downloader": "загрузчик", "spyware": "стилер",
            "keylogger": "кейлоггер"}
 CLASSES["dropper"] = "дроппер"
-# Normalized observation API for the future collector. Sources identify sensors,
+# Normalized observations. Sources identify sensors,
 # record_id identifies the original event (reformatting one event adds no proof).
 BEHAVIORS = {
+    "api_call": "вызов API",
+    "file_read": "чтение файла",
+    "file_open": "открытие файла",
+    "registry_read": "обращение к реестру",
+    "thread_create": "создание потока",
+    "module_load": "загрузка модуля",
+    "memory_change": "изменение виртуальной памяти",
     "process_access": "запись журнала доступа к процессу",
     "file_change": "событие изменения файла",
     "process_create": "событие создания процесса",
@@ -34,6 +41,7 @@ BEHAVIOR_RULES = {
 
 def add_evidence(report, source, fact, **fields):
     key = f"E-{len(report['evidence']) + 1:04}"
+    fields.setdefault("provenance", "external_telemetry" if fields.get("type") == "event" else "static")
     report["evidence"].append(dict(id=key, source=source, fact=fact, **fields))
     return key
 
@@ -42,8 +50,8 @@ def add_finding(report, rule, kind, description, refs, **fields):
     fields.setdefault("version", "1")
     fields.setdefault("scope", "observations" if kind == "behavior" else "native-pe")
     fields.setdefault("source", "DecompAI, локальные правила v1")
-    fields["strength"] = {"known_sample": "высокая", "behavior": "средняя",
-                          "test": "учебная", "information": "информационная"}.get(kind, "низкая")
+    fields.setdefault("strength", {"known_sample": "высокая", "behavior": "средняя",
+                                   "test": "учебная", "information": "информационная"}.get(kind, "низкая"))
     key = f"F-{len(report['findings']) + 1:04}"
     report["findings"].append(dict(id=key, rule=rule, kind=kind, description=description,
                                    evidence_ids=list(dict.fromkeys(refs)), **fields))
@@ -102,6 +110,10 @@ def classify(report):
         kinds = {f["kind"] for f in findings}
         if "known_sample" in kinds:
             confidence, basis = "высокая", "точная идентификация известного файла"
+        elif any(f.get("provenance") == "external_telemetry" for f in findings):
+            confidence, basis = "средняя", "связанные действия одного процесса во внешнем журнале"
+        elif any(f.get("provenance") == "emulation" for f in findings):
+            confidence, basis = "низкая", "связанные действия одного процесса в эмуляторе Speakeasy"
         elif "behavior" in kinds:
             confidence, basis = "средняя", "согласованные наблюдения одного объекта"
         else:
@@ -111,6 +123,12 @@ def classify(report):
                                       finding_ids=[f["id"] for f in findings],
                                       indicators=list(dict.fromkeys(label for f in findings
                                           for label in f.get("capability_labels", [])))))
+    if any(f.get("kind") == "behavior" for f in report["findings"]) and "threat_classification" in report:
+        info = report["threat_classification"]
+        info.pop("reason", None)
+        info.update(method="static-and-observed", note=(
+            "Типы угроз остаются гипотезами. Статические признаки описывают возможности программы. "
+            "Наблюдения относятся только к указанному запуску и его среде."))
 
 
 def decide(report):
@@ -125,6 +143,9 @@ def decide(report):
         verdict = "требует проверки" if suspicious else "недостаточно данных"
         return verdict, "stop", report["input_reason"]
     if suspicious:
+        observed = next((f for f in report["findings"] if f["kind"] == "behavior"), None)
+        if observed:
+            return "требует проверки", "needs_sandbox", observed["id"] + " · " + observed["description"]
         return "требует проверки", "needs_sandbox", "Есть признаки, требующие проверки в песочнице."
     if report["warnings"]:
         return "недостаточно данных", "needs_sandbox", "Покрытие статического анализа ограничено."

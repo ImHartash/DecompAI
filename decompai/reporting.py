@@ -1,7 +1,14 @@
-"""Format the analysis report and publish its files together."""
+"""Format an assembled analysis report for export."""
 import json
-import tempfile
-from pathlib import Path
+
+PROVENANCE = {"static": "Статический анализ", "emulation": "Эмуляция Speakeasy",
+              "external_telemetry": "Внешняя телеметрия"}
+
+
+def formatted_json(value):
+    # PostgreSQL JSONB does not retain object key order. Both backends must
+    # produce identical exports, including the JSON sections of findings.txt.
+    return json.dumps(value, ensure_ascii=False, indent=2, sort_keys=True)
 
 
 def safe(value):
@@ -28,7 +35,7 @@ def asm_lines(ev):
 
 
 def describe(report):
-    lines = ["DecompAI | статический анализ", "Файл: " + safe(report["filename"]),
+    lines = ["DecompAI | анализ файла", "Файл: " + safe(report["filename"]),
              "SHA-256: " + (report["sha256"] or "не вычислен"),
              "Результат: " + report["verdict"],
              "Решение: " + report["route"] + " — " + safe(report["reason"]),
@@ -63,10 +70,9 @@ def describe(report):
     if report.get("certificates") and not report.get("signature_check"):
         lines.append("Криптографическая проверка подписи файла не выполнялась.")
     if report.get("properties"):
-        lines.extend(["", "Статические свойства содержимого",
-                      json.dumps(report["properties"], ensure_ascii=False, indent=2)])
+        lines.extend(["", "Статические свойства содержимого", formatted_json(report["properties"])])
     if report.get("signature_check"):
-        lines.extend(["Проверка подписи", json.dumps(report["signature_check"], ensure_ascii=False, indent=2)])
+        lines.extend(["Проверка подписи", formatted_json(report["signature_check"])])
     sandbox = report.get("sandbox") or {}
     if sandbox.get("run_id"):
         anti = sandbox.get("anti_analysis") or {}
@@ -102,9 +108,10 @@ def describe(report):
         for error in sandbox.get("errors") or []:
             message = (error.get("message") or error.get("type") or "") if isinstance(error, dict) else error
             lines.append("Ошибка песочницы: " + safe(message))
-    for field, title in (("heuristic", "Эвристический рейтинг"), ("ghidra", "Углублённый анализ Ghidra")):
+    for field, title in (("heuristic", "Эвристический рейтинг"), ("ghidra", "Углублённый анализ Ghidra"),
+                         ("artifacts", "Дополнительные исследования")):
         if field in report:
-            lines.extend(["", title, json.dumps(report[field], ensure_ascii=False, indent=2)])
+            lines.extend(["", title, formatted_json(report[field])])
     coverage = report["pe"].get("disassembly")
     if coverage is not None:
         lines.append(f"Декодировано инструкций: {coverage['instruction_count']}. "
@@ -128,7 +135,7 @@ def describe(report):
         for ref in finding["evidence_ids"]:
             ev = evidence[ref]
             coords = []
-            for key in ("rva", "offset"):
+            for key in ("rva", "offset", "function_rva", "instruction_va", "module_base"):
                 if ev.get(key) is not None:
                     coords.append(f"{key}=0x{ev[key]:x}")
             if ev.get("length") is not None:
@@ -137,8 +144,16 @@ def describe(report):
                 coords.append("секция=" + safe(ev["section"]))
             if ev.get("record_id"):
                 coords.append("событие=" + safe(ev["record_id"]))
-            lines.append(f"  {ref}  {safe(ev['fact'])}  {' '.join(coords)}".rstrip())
+            source = PROVENANCE.get(ev.get("provenance"), "")
+            lines.append(f"  {ref}  {source} · {safe(ev['source'])}  {safe(ev['fact'])}  {' '.join(coords)}".rstrip())
             if ev["type"] == "event":
+                for key, label in (("run_id", "Запуск"), ("run", "Проход"), ("pid", "PID"), ("tid", "TID"),
+                                   ("module_name", "Модуль"), ("module_sha256", "SHA-256 модуля"),
+                                   ("import_call", "Статическая ссылка на импорт")):
+                    if ev.get(key) is not None:
+                        lines.append("    " + label + ": " + safe(ev[key]))
+                if ev.get("static_evidence_ids"):
+                    lines.append("    Связанные статические доказательства: " + ", ".join(ev["static_evidence_ids"]))
                 for key, label in (("subject", "Объект"), ("requested_access", "Запрошенный доступ"),
                                    ("result", "Результат по журналу"), ("mode", "Режим записи")):
                     lines.append("    " + label + ": " + safe(ev.get(key, "не указан")))
@@ -148,14 +163,11 @@ def describe(report):
     return "\n".join(lines) + "\n"
 
 
-def save(report, out):
-    out.mkdir(parents=True, exist_ok=True)
-    destination = out / report["run_id"]
-    with tempfile.TemporaryDirectory(dir=out, prefix=".pending-") as scratch:
-        staging = Path(scratch) / "report"
-        staging.mkdir(mode=0o700)
-        (staging / "report.json").write_text(json.dumps(report, ensure_ascii=False, indent=2) + "\n",
-                                            encoding="utf-8", errors="backslashreplace")
-        (staging / "findings.txt").write_text(describe(report), encoding="utf-8")
-        staging.rename(destination)
-    return destination
+def render(report, name):
+    if name == "report.json":
+        content = formatted_json(report) + "\n"
+    elif name == "findings.txt":
+        content = describe(report)
+    else:
+        raise ValueError("Неизвестный формат отчёта.")
+    return content.encode("utf-8", errors="backslashreplace")

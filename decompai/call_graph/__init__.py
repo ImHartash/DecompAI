@@ -70,7 +70,7 @@ def annotate(report, *, version):
                     type="instruction", rva=call["rva"], function_rva=function["rva"],
                     asm_reason="Статически разрешённая ссылка Ghidra. Выполнение и аргументы не подтверждены."))
         finding_id = add_finding(report, "GHIDRA_" + key.upper(), "heuristic", CALL_LABELS[key]
-                    + ". Возможны легитимные применения; выполнение не наблюдалось.", refs,
+                    + ". Возможны легитимные применения. Граф вызовов не доказывает выполнение.", refs,
                     source="Ghidra / DecompAI heuristics v" + version, heuristic_bucket=key,
                     matched_functions=len(matches), scope="static-code")
         for function, calls in matches:

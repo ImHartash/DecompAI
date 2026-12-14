@@ -1,6 +1,7 @@
 """Private parser subprocess. All input is treated as data."""
 import json
 import sys
+from functools import cached_property
 from pathlib import Path
 
 import pefile
@@ -12,7 +13,8 @@ from .pe import InputError, extract_strings, locate, mapped_section, parse_heade
 from ..correlation.trace import attach_trace
 from .certificates import extract_certificates, verify_signature
 from .context_checks import inspect_strings
-from .properties import inspect_properties
+from .properties import inspect_properties, string_properties
+from .stages import StageResult
 from .yara_descriptions import describe_rule
 from . import threats, code_features
 
@@ -104,27 +106,88 @@ def static_facts(report):
             refs.append(add_evidence(report, "capstone", "Ссылка из кода на импорт " + name,
                                      type="instruction", **call))
         add_finding(report, "IMPORT_" + name, "heuristic",
-                    "Импорт указывает на " + API_HINTS[name] + ". Выполнение не наблюдалось.", refs)
+                    "Импорт указывает на " + API_HINTS[name] + ". Сам импорт не доказывает вызов.", refs)
 
 
-def inspect(path, digest, checkpoint=None, trace=None):
-    result = dict(sha256=digest, input_status="invalid", input_reason="", pe={},
-                  warnings=[], limits=[], evidence=[], findings=[], stages={})
-    data = path.read_bytes()
-    result["pe"]["sections"] = []
-    string_limits = []
-    strings = extract_strings(data, [], string_limits)
-    result["limits"].extend(string_limits)
-    result["stages"]["strings"] = "partial" if string_limits else "completed"
-    if string_limits:
-        result["warnings"].append("Проверка строк ограничена лимитами; часть содержимого не проверена.")
-    pe = inspect_properties(data, path, result, strings)
-    inspect_strings(result, strings, complete=not string_limits)
-    threats.inspect_strings(result, strings, complete=not string_limits)
-    extract_certificates(data, result, pe)
-    verify_signature(path, result, pe)
-    external = path.with_name("external.yarc")
-    if external.exists():
+class _Inspection:
+    """Keep parser objects and full analysis strings private to the worker."""
+
+    def __init__(self, path, digest, trace, trace_blocks):
+        self.path = path
+        self.data = path.read_bytes()
+        self.trace = trace
+        self.trace_blocks = trace_blocks
+        self.string_limits = []
+        self.report = dict(sha256=digest, input_status="unread", input_reason="", pe=dict(sections=[]),
+                           warnings=[], limits=[], evidence=[], findings=[], stages={})
+
+    # A resumed worker rebuilds only the in-memory inputs its remaining steps need.
+    @cached_property
+    def rows(self):
+        return extract_strings(self.data, [], self.string_limits)
+
+    @cached_property
+    def pe(self):
+        if self.report["properties"]["pe"] is not None:
+            return pefile.PE(data=self.data, fast_load=True)
+        return None
+
+    @cached_property
+    def code(self):
+        return CodeIndex(self.data, self.pe, self.report["pe"])
+
+    def steps(self):
+        yield self.strings
+        yield self.properties
+        yield self.context_strings
+        yield self.threat_strings
+        yield self.certificates
+        yield self.signature_check
+        if self.path.with_name("external.yarc").exists():
+            yield self.external_yara
+        if self.trace is not None:
+            yield self.trace_events
+        yield self.headers
+        if self.report["input_status"] == "supported":
+            yield self.imports
+            yield self.disassembly
+            yield self.static_facts
+            yield self.asm_context
+            yield self.code_features
+            yield self.code_strings
+
+    def strings(self):
+        result = self.report
+        result["properties"] = string_properties(self.rows)
+        if self.string_limits:
+            result["limits"].extend(self.string_limits)
+            result["stages"]["strings"] = "partial"
+            result["warnings"].append("Проверка строк ограничена лимитами; часть содержимого не проверена.")
+
+    def properties(self):
+        self.pe = inspect_properties(self.data, self.path, self.report, self.rows)
+
+    def context_strings(self):
+        inspect_strings(self.report, self.rows, complete=self.report["stages"]["strings"] == "completed")
+
+    def threat_strings(self):
+        threats.inspect_strings(self.report, self.rows, complete=self.report["stages"]["strings"] == "completed")
+        del self.rows
+
+    def certificates(self):
+        extract_certificates(self.data, self.report, self.pe)
+
+    def signature_check(self):
+        verify_signature(self.path, self.report, self.pe)
+        status = self.report["signature_check"]["status"]
+        if status in ("not_applicable", "unavailable"):
+            self.report["stages"]["signature_check"] = "skipped"
+        elif status == "error":
+            self.report["stages"]["signature_check"] = "failed"
+
+    def external_yara(self):
+        path, data, result = self.path, self.data, self.report
+        external = path.with_name("external.yarc")
         try:
             manifest = json.loads(path.with_name("external.json").read_text(encoding="utf-8"))
             matches = yara.load(str(external)).match(data=data, timeout=6)
@@ -137,90 +200,139 @@ def inspect(path, digest, checkpoint=None, trace=None):
         except (yara.Error, ValueError, OSError) as exc:
             result["warnings"].append("Внешние YARA: " + str(exc))
             result["stages"]["external_yara"] = "failed"
-    if trace is not None:
-        attach_trace(result, trace)
-    try:
-        pe = parse_headers(data, pe)
+
+    def trace_events(self):
+        attach_trace(self.report, self.trace)
+
+    def headers(self):
+        data, result = self.data, self.report
+        try:
+            pe = self.pe = parse_headers(data, self.pe)
+            info = result["pe"]
+            arch = "AMD64" if pe.FILE_HEADER.Machine == 0x8664 else "x86"
+            kind = "DLL" if pe.FILE_HEADER.Characteristics & 0x2000 else "EXE"
+            info.update(architecture=arch, image_kind=kind, image_base=pe.OPTIONAL_HEADER.ImageBase,
+                        entry_rva=pe.OPTIONAL_HEADER.AddressOfEntryPoint,
+                        entry_field_offset=pe.OPTIONAL_HEADER.get_field_absolute_offset("AddressOfEntryPoint"))
+            info["sections"] = sections_of(pe, len(data))
+            for ev in result["evidence"]:
+                if ev.get("offset") is not None:
+                    ev.update(locate(ev["offset"], info["sections"]))
+            entry = info["entry_rva"]
+            if entry >= pe.OPTIONAL_HEADER.SizeOfImage or (
+                entry >= pe.OPTIONAL_HEADER.SizeOfHeaders and not mapped_section(entry, info["sections"])
+            ):
+                raise InputError("Точка входа не указывает на байты внутри образа.")
+        except InputError as exc:
+            result.update(input_status=exc.status, input_reason=str(exc))
+            result["stages"]["headers"] = "failed" if exc.status == "invalid" else "skipped"
+            return
+        result.update(input_status="supported", input_reason=f"Нативный Windows {arch} {kind}.")
+        result["stages"]["headers"] = "completed"
+        if kind == "DLL":
+            reason = f"{arch} {kind}: доступны заголовки, SHA-256 и загруженные YARA. Разбор кода поддерживает x86/x64 EXE."
+            result.update(input_status="unsupported", input_reason=reason)
+            result["limits"].append(reason)
+            result["stages"]["static"] = "partial"
+            for ev in result["evidence"]:
+                ev["asm_reason"] = "Дизассемблирование недоступно для этого типа PE."
+            return
+        for row in result["properties"]["strings"]:
+            row.update(locate(row["offset"], info["sections"]))
+        info["strings"] = result["properties"]["strings"]
+
+    def imports(self):
+        pe, result = self.pe, self.report
         info = result["pe"]
-        arch = "AMD64" if pe.FILE_HEADER.Machine == 0x8664 else "x86"
-        kind = "DLL" if pe.FILE_HEADER.Characteristics & 0x2000 else "EXE"
-        info.update(architecture=arch, image_kind=kind, image_base=pe.OPTIONAL_HEADER.ImageBase,
-                    entry_rva=pe.OPTIONAL_HEADER.AddressOfEntryPoint,
-                    entry_field_offset=pe.OPTIONAL_HEADER.get_field_absolute_offset("AddressOfEntryPoint"))
-        info["sections"] = sections_of(pe, len(data))
-        for ev in result["evidence"]:
-            if ev.get("offset") is not None:
-                ev.update(locate(ev["offset"], info["sections"]))
-        entry = info["entry_rva"]
-        if entry >= pe.OPTIONAL_HEADER.SizeOfImage or (
-            entry >= pe.OPTIONAL_HEADER.SizeOfHeaders and not mapped_section(entry, info["sections"])
-        ):
-            raise InputError("Точка входа не указывает на байты внутри образа.")
-    except InputError as exc:
-        result.update(input_status=exc.status, input_reason=str(exc))
-        result["stages"]["headers"] = "failed" if exc.status == "invalid" else "skipped"
-        return result
-    result.update(input_status="supported", input_reason=f"Нативный Windows {arch} {kind}.")
-    result["stages"]["headers"] = "completed"
-    limited = kind == "DLL"
-    if limited:
-        reason = f"{arch} {kind}: доступны заголовки, SHA-256 и загруженные YARA. Разбор кода поддерживает x86/x64 EXE."
-        result.update(input_status="unsupported", input_reason=reason)
-        result["limits"].append(reason)
-        result["stages"]["static"] = "partial"
-    elif checkpoint is not None:
-        temp = checkpoint.with_suffix(".tmp")
-        temp.write_text(json.dumps(info), encoding="utf-8")
-        temp.replace(checkpoint)
-    if limited:
-        for ev in result["evidence"]:
-            ev["asm_reason"] = "Дизассемблирование недоступно для этого типа PE."
-        return result
-    info.update(imports=[], strings=[], import_calls=[])
-    try:
-        before = len(result["warnings"])
-        info["imports"] = read_imports(pe, info["sections"], result["warnings"])
-        result["stages"]["imports"] = "partial" if len(result["warnings"]) > before else "completed"
-    except (pefile.PEFormatError, ValueError, IndexError, OverflowError) as exc:
-        result["warnings"].append(f"Таблица импортов: {exc}")
-        result["stages"]["imports"] = "partial"
-    known_warnings = set(result["warnings"])
-    info["parser_warnings"] = [w for w in pe.get_warnings()[:32] if w not in known_warnings]
-    for row in result["properties"]["strings"]:
-        row.update(locate(row["offset"], info["sections"]))
-    info["strings"] = result["properties"]["strings"]
-    code = CodeIndex(data, pe, info)
-    info["import_calls"] = code.import_calls
-    info["disassembly"] = dict(instruction_count=len(code.instructions), max_instructions=MAX_INSTRUCTIONS,
-                               gaps=dict(code.gaps))
-    gap_messages = {
-        "instruction_limit": f"Достигнут предел обхода ({MAX_INSTRUCTIONS} инструкций)",
-        "indirect": "Неразрешённые косвенные переходы или вызовы",
-        "overlap": "Исключены неоднозначные границы инструкций",
-        "unmapped": "Цели обхода вне отображённых исполняемых байтов",
-        "undecodable": "Декодирование остановлено на неполных или неизвестных инструкциях",
-        "invalid_metadata": "Повреждённые записи таблиц функций или TLS",
-        "function_table_limit": "Таблица функций обработана частично",
-        "tls_callback_limit": "Предел обхода TLS-callbacks достигнут",
-    }
-    for key, count in sorted(code.gaps.items()):
-        result["limits"].append(f"{gap_messages[key]} ({count}).")
-    status = "partial" if code.gaps else "completed"
-    result["stages"].update(import_calls=status, disassembly=status)
-    static_facts(result)
-    code.annotate(result)
-    code_features.inspect(data, result)
-    threats.inspect_strings(result, result["code_features"]["strings"],
-                            complete=result["stages"]["threat_strings"] == "completed",
-                            append=True)
-    return result
+        info["imports"] = []
+        try:
+            before = len(result["warnings"])
+            info["imports"] = read_imports(pe, info["sections"], result["warnings"])
+            result["stages"]["imports"] = "partial" if len(result["warnings"]) > before else "completed"
+        except (pefile.PEFormatError, ValueError, IndexError, OverflowError) as exc:
+            result["warnings"].append(f"Таблица импортов: {exc}")
+            result["stages"]["imports"] = "partial"
+        known_warnings = set(result["warnings"])
+        info["parser_warnings"] = [w for w in pe.get_warnings()[:32] if w not in known_warnings]
+
+    def disassembly(self):
+        result = self.report
+        info = result["pe"]
+        code = self.code
+        if self.trace_blocks:
+            # Only for late sandbox events. Each decoded instruction travels once.
+            result["_trace_blocks"] = [
+                [code.instructions[rva].row for rva in block]
+                for block, index in code.blocks.values() if index == 0
+            ]
+        info["import_calls"] = code.import_calls
+        info["disassembly"] = dict(instruction_count=len(code.instructions), max_instructions=MAX_INSTRUCTIONS,
+                                   gaps=dict(code.gaps))
+        gap_messages = {
+            "instruction_limit": f"Достигнут предел обхода ({MAX_INSTRUCTIONS} инструкций)",
+            "indirect": "Неразрешённые косвенные переходы или вызовы",
+            "overlap": "Исключены неоднозначные границы инструкций",
+            "unmapped": "Цели обхода вне отображённых исполняемых байтов",
+            "undecodable": "Декодирование остановлено на неполных или неизвестных инструкциях",
+            "invalid_metadata": "Повреждённые записи таблиц функций или TLS",
+            "function_table_limit": "Таблица функций обработана частично",
+            "tls_callback_limit": "Предел обхода TLS-callbacks достигнут",
+        }
+        for key, count in sorted(code.gaps.items()):
+            result["limits"].append(f"{gap_messages[key]} ({count}).")
+        status = "partial" if code.gaps else "completed"
+        result["stages"].update(import_calls=status, disassembly=status)
+
+    def static_facts(self):
+        static_facts(self.report)
+
+    def asm_context(self):
+        self.code.annotate(self.report)
+
+    def code_features(self):
+        code_features.inspect(self.data, self.report)
+
+    def code_strings(self):
+        result = self.report
+        threats.inspect_strings(result, result["code_features"]["strings"],
+                                complete=result["stages"]["threat_strings"] == "completed",
+                                append=True)
+        result["stages"]["code_strings"] = result["stages"]["threat_strings"]
+
+
+def inspect(path, digest, checkpoint=None, trace=None, *, resume=False, trace_blocks=False):
+    inspection = _Inspection(path, digest, trace, trace_blocks)
+    steps = inspection.steps()
+    if resume:
+        previous = StageResult.read(checkpoint, digest)
+        inspection.report = previous.report
+        step = next((s for s in steps if s.__name__ == previous.next_stage), None)
+        if step is None:
+            raise ValueError("Нет этапа для возобновления статического анализа.")
+        inspection.report["static_retry"] = dict(stage=previous.next_stage)
+    else:
+        step = next(steps)
+    report = inspection.report
+    while step is not None:
+        name = step.__name__
+        step()
+        report["stages"].setdefault(name, "completed")
+        step = next(steps, None)
+        if checkpoint is not None:
+            StageResult(name, step.__name__ if step else None, report).publish(checkpoint)
+    return report
 
 
 def main():
     sample, sha256, dest, *extra = sys.argv[1:]
+    resume = bool(extra and extra[-1] == "--resume")
+    if resume:
+        extra.pop()
+    trace_blocks = bool(extra and extra[-1] == "--trace-blocks")
+    if trace_blocks:
+        extra.pop()
     trace = json.loads(Path(extra[0]).read_text(encoding="utf-8")) if extra else None
-    result = inspect(Path(sample), sha256, Path(dest).with_name("headers.json"), trace)
-    Path(dest).write_text(json.dumps(result, ensure_ascii=True), encoding="utf-8")
+    inspect(Path(sample), sha256, Path(dest), trace, resume=resume, trace_blocks=trace_blocks)
 
 
 if __name__ == "__main__":

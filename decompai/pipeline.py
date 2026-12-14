@@ -1,5 +1,4 @@
 """Shared analysis pipeline for the CLI and the local web interface."""
-import json
 import sys
 import tempfile
 import uuid
@@ -8,11 +7,14 @@ from pathlib import Path
 
 from . import __version__, call_graph, database, ghidra, heuristics
 from .classifier import classify, decide
+from .correlation.observations import correlate
 from .correlation.trace import read_trace
 from .dynamic_analysis import sandbox_status
-from .reporting import safe, save
+from .report_store import ReportStore
+from .reporting import safe
 from .static_analysis import context_checks, threats
-from .static_analysis.supervisor import parse_in_worker, snapshot
+from .static_analysis.stages import StageResult
+from .static_analysis.supervisor import RESULT_FILE, parse_in_worker, snapshot
 
 
 def dependency_versions():
@@ -26,12 +28,13 @@ def dependency_versions():
     return versions
 
 
-def _run_emulation(sample, out, report):
-    """Run the opt-in Speakeasy sandbox and return its bounded summary."""
+def _run_emulation(sample, out, report, blocks=()):
+    """Run the opt-in sandbox, attach its observations and return its summary."""
     if (report.get("input_status") != "supported"
             or report.get("pe", {}).get("architecture") not in ("x86", "AMD64")):
         return dict(status="skipped", requested=True,
                     reason="Песочница поддерживает только нативные PE x86/x64.")
+    from .correlation.sandbox import attach_sandbox
     from .sandbox.backend import SandboxError, SandboxOptions
     from .sandbox.emulator import run_sandbox
     from .sandbox.normalize import anti_analysis
@@ -79,11 +82,38 @@ def _run_emulation(sample, out, report):
         if sandbox.get("data_status") == "insufficient":
             reason += " Недостаточно данных о выполнении программы."
         sandbox["reason"] = reason
+    attach_sandbox(report, sandbox, result, blocks)
     return sandbox
 
 
+def _merge_static(report, parsed):
+    parsed["warnings"] = report["warnings"] + parsed["warnings"]
+    parsed["limits"] = report["limits"] + parsed["limits"]
+    parsed["stages"] = {**report["stages"], **parsed["stages"]}
+    report.update(parsed)
+
+
+def _recover_static(report, directory, error):
+    checkpoint = StageResult.recover(directory / RESULT_FILE, report["sha256"])
+    if checkpoint is None:
+        report["input_reason"] = str(error)
+        report["stages"]["static"] = "failed"
+        return
+    _merge_static(report, checkpoint.report)
+    report["static_error"] = dict(stage=checkpoint.next_stage, last_completed=checkpoint.stage,
+                                  reason=str(error))
+    stages = report["stages"]
+    stages["static"] = "partial"
+    if checkpoint.next_stage:
+        stages[checkpoint.next_stage] = "failed"
+    coverage = (f"Статический анализ прерван на этапе {checkpoint.next_stage}."
+                if checkpoint.next_stage else "Процесс завершился со сбоем после последнего этапа.")
+    report["warnings"].append(str(error))
+    report["input_reason"] = (report["input_reason"] + " " + coverage).strip()
+
+
 def analyze(path, out, static_only=False, trace_path=None, *, display_name=None, deep=False,
-            sandbox=False):
+            sandbox=False, ghidra_session=None, retry_static=False):
     run_id = uuid.uuid4().hex
     report = dict(schema_version=1, run_id=run_id, filename=display_name or path.name,
                   sha256=None, size=None, pe={}, warnings=[], limits=[],
@@ -104,43 +134,35 @@ def analyze(path, out, static_only=False, trace_path=None, *, display_name=None,
                 except (ValueError, OSError) as exc:
                     report["trace_error"] = str(exc)
             database.prepare(report, directory)
-            parsed = parse_in_worker(sample, report["sha256"], directory, trace)
-            parsed["warnings"] = report["warnings"] + parsed["warnings"]
-            parsed["stages"] = dict(report["stages"], **parsed["stages"])
-            report.update(parsed)
+            parsed = parse_in_worker(sample, report["sha256"], directory, trace,
+                                     retry=retry_static, trace_blocks=sandbox)
+            _merge_static(report, parsed)
         except (OSError, ValueError, RuntimeError) as exc:
-            checkpoint = directory / "headers.json"
-            if checkpoint.is_file():
-                report["input_status"] = "supported"
-                report["pe"] = json.loads(checkpoint.read_text(encoding="utf-8"))
-                report["warnings"].append(str(exc))
-                report["stages"]["headers"] = "completed"
-            report["input_reason"] = str(exc)
+            _recover_static(report, directory, exc)
             print("Статический анализ: " + safe(exc), file=sys.stderr)
-            report["stages"]["static"] = "failed"
-        ghidra.analyze(sample, report, directory, requested=deep)
+        blocks = report.pop("_trace_blocks", [])
+        ghidra.analyze(sample, report, directory, requested=deep, session=ghidra_session)
         call_graph.annotate(report, version=heuristics.VERSION)
         if sandbox:
-            report["sandbox"] = _run_emulation(sample, out, report)
+            report["sandbox"] = _run_emulation(sample, out, report, blocks)
     stages = report["stages"]
     if "static" not in stages:
         if report["input_status"] == "supported":
             stages["static"] = "partial" if "partial" in stages.values() or "failed" in stages.values() else "completed"
         else:
             stages["static"] = stages.get("headers", "failed")
+    if sandbox:
+        stages["sandbox"] = report["sandbox"]["status"]
     database.apply_hash_match(report)
     if report["sha256"]:
         database.match_certificates(report)
     context_checks.inspect(report)
     threats.inspect(report)
+    correlate(report)
     classify(report)
     report["heuristic"] = heuristics.score(report)
     report["verdict"], report["route"], report["reason"] = decide(report)
     if not sandbox:
         report["sandbox"] = sandbox_status(report["route"], static_only)
-    elif not isinstance(report.get("sandbox"), dict):
-        report["sandbox"] = dict(status="failed", requested=True,
-                                 reason="Песочница не запускалась из-за ошибки статического этапа.")
-    report["stages"]["sandbox"] = report["sandbox"].get("status", "skipped")
-    database.save_analysis(report)
-    return report, save(report, out)
+        stages["sandbox"] = report["sandbox"]["status"]
+    return report, ReportStore(out).save(report)

@@ -31,7 +31,10 @@ public class DecompAIExport extends HeadlessScript {
         result.addProperty("export_complete", false);
         result.add("functions", functions);
         result.add("limits", limits);
-        if (analysisTimeoutOccurred()) limits.add("Автоанализ ограничен 50 секундами.");
+        if (analysisTimeoutOccurred()) {
+            result.addProperty("analysis_timed_out", true);
+            limits.add("Автоанализ ограничен 50 секундами.");
+        }
         FunctionManager manager = currentProgram.getFunctionManager();
         FunctionIterator iterator = manager.getFunctions(true);
         int instructions = 0, calls = 0, unresolved = 0;

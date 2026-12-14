@@ -12,6 +12,15 @@ HEX256 = re.compile(r"[0-9a-f]{64}")
 SOURCE = "MalwareBazaar"
 HEURISTIC_SOURCE = "DecompAI heuristics"
 HASH_REGISTRATION_THRESHOLD = 100
+ARTIFACT_SCHEMA = """
+CREATE TABLE IF NOT EXISTS analysis_artifacts (
+ artifact_id bigserial PRIMARY KEY,
+ run_id text NOT NULL REFERENCES analysis_runs(run_id) ON DELETE CASCADE,
+ kind text NOT NULL, artifact_key text NOT NULL, payload jsonb NOT NULL,
+ created_at timestamptz NOT NULL DEFAULT now()
+);
+CREATE INDEX IF NOT EXISTS analysis_artifacts_run_idx ON analysis_artifacts(run_id, artifact_id);
+"""
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS known_hashes (
  sha256 text PRIMARY KEY CHECK (sha256 ~ '^[0-9a-f]{64}$'),
@@ -53,7 +62,7 @@ CREATE TABLE IF NOT EXISTS family_observations (
  PRIMARY KEY (sha256, family, rule, source)
 );
 CREATE INDEX IF NOT EXISTS family_lookup_idx ON family_observations(family);
-"""
+""" + ARTIFACT_SCHEMA
 
 
 def configuration():

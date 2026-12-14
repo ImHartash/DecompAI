@@ -50,11 +50,16 @@ def indicators(strings):
     return result
 
 
+def string_properties(strings):
+    previews = string_previews(strings)
+    return dict(strings=previews, string_count=len(strings), strings_displayed=len(previews))
+
+
 def inspect_properties(data, path, report, strings=None):
     """Describe arbitrary content and return the fast-load PE object when present."""
-    details = dict(hashes={name: hashlib.new(name, data).hexdigest() for name in ("sha256", "sha1", "md5")},
+    details = report.setdefault("properties", {})
+    details.update(hashes={name: hashlib.new(name, data).hexdigest() for name in ("sha256", "sha1", "md5")},
                    size=len(data), content_type="Не определён", pe=None)
-    report["properties"] = details
     file_tool = Path("/usr/bin/file")
     if os.name == "posix" and file_tool.is_file():
         try:
@@ -64,9 +69,8 @@ def inspect_properties(data, path, report, strings=None):
         except (OSError, subprocess.SubprocessError):
             report["warnings"].append("Определение типа содержимого утилитой file недоступно.")
     strings = strings if strings is not None else extract_strings(data, [], report["limits"])
-    details["strings"] = string_previews(strings)
-    details["string_count"] = len(strings)
-    details["strings_displayed"] = len(details["strings"])
+    if "strings" not in details:
+        details.update(string_properties(strings))
     details["indicators"] = indicators(strings)
     details["indicator_scope"] = ("Индикаторы извлечены из проверенных строк, включая текст за пределами "
                                   "показанных фрагментов. Совпадения требуют проверки контекста.")

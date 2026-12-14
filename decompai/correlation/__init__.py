@@ -1,1 +1,1 @@
-"""Input traces for static reports. Automatic function/event correlation is planned."""
+"""Sample-bound observations from emulation and external telemetry."""
