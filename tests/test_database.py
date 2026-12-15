@@ -129,6 +129,70 @@ class DatabaseTests(unittest.TestCase):
         path.write_bytes(data)
         return analyze(path, self.root / "out")[0]
 
+    def test_upload_reuses_newest_compatible_snapshot_and_artifacts(self):
+        from tests.test_ghidra_cache import export
+
+        original = self.scan(EXAMPLE.read_bytes())
+        store = ReportStore(self.root / "no-files")
+        key = (original["sha256"], original["filename"], original["size"])
+
+        def find(deep=False, sandbox=False):
+            saved = store.find_upload(*key, deep=deep, sandbox=sandbox)
+            return saved[0] if saved else None
+
+        self.assertEqual(find(), original)
+        self.assertIsNone(find(deep=True))
+        for mismatch in [("f" * 64, key[1], key[2]), (key[0], "invoice.pdf.exe", key[2]),
+                         (key[0], key[1], key[2] + 1)]:
+            self.assertIsNone(store.find_upload(*mismatch, deep=False, sandbox=False))
+
+        legacy = dict(original, run_id=uuid.uuid4().hex, ghidra=export(key[0]),
+                      stages=dict(original["stages"], ghidra="completed"))
+        del legacy["ghidra"]["process_completed"]
+        database.save_analysis(legacy)
+        self.assertEqual(find(deep=True), legacy)
+
+        ghidra = dict(export(key[0]), status="partial", limits=["Ограничение экспорта"])
+        deep = dict(original, run_id=uuid.uuid4().hex, ghidra=ghidra,
+                    stages=dict(original["stages"], static="partial", ghidra="partial"))
+        database.save_analysis(deep)
+        code = export(key[0], 4096)
+        view = ReportStore(self.root / "out").add_artifact(deep["run_id"], "function", "4096", code)
+        self.assertEqual(find(deep=True), view)
+        self.assertEqual(find(), view)
+        self.assertIsNone(find(deep=True, sandbox=True))
+
+        for changes in (dict(static_error={"stage": "imports"}), dict(findings=[dict(rule="TRACE_EVENT")]),
+                        dict(ghidra=dict(ghidra, process_completed=False)),
+                        dict(ghidra=dict(ghidra, status="timeout"))):
+            database.save_analysis(dict(deep, run_id=uuid.uuid4().hex, **changes))
+        self.assertEqual(find(deep=True), view)
+        latest = self.scan(EXAMPLE.read_bytes())
+        self.assertEqual(find(), latest)
+        self.assertEqual(find(deep=True), view)
+        with database.connect() as conn:
+            self.assertEqual(conn.execute("SELECT count(*) AS n FROM analysis_runs").fetchone()["n"], 8)
+
+    def test_sandbox_upload_requires_original_event_files(self):
+        from tests.test_ghidra_cache import export
+
+        report = self.scan(EXAMPLE.read_bytes())
+        store = ReportStore(self.root / "out")
+        key = (report["sha256"], report["filename"], report["size"])
+        sandbox_id = uuid.uuid4().hex
+        full = dict(report, run_id=uuid.uuid4().hex, ghidra=export(key[0]),
+                    sandbox=dict(status="completed", run_id=sandbox_id),
+                    stages=dict(report["stages"], sandbox="completed", ghidra="completed"))
+        database.save_analysis(full)
+        self.assertIsNone(store.find_upload(*key, deep=True, sandbox=True))
+        folder = store.out / "sandbox" / sandbox_id
+        folder.mkdir(parents=True)
+        for name in ("sandbox.json", "events.jsonl", "summary.txt", "trace.json"):
+            (folder / name).touch()
+        self.assertEqual(store.find_upload(*key, deep=True, sandbox=True)[0], full)
+        self.assertIsNone(store.find_upload(*key, deep=True, sandbox=False))
+        self.assertEqual(store.find_upload(*key, deep=False, sandbox=False)[0], report)
+
     def test_artifacts_migrate_and_rebuild_view_from_database_alone(self):
         original = self.scan(EXAMPLE.read_bytes())
         run_id = original["run_id"]

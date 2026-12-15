@@ -48,6 +48,34 @@ test('reanalysis repeats the selected file in the last successful mode', async (
   assert.equal(sent.files[0].name, 'sample.exe');
 });
 
+test('a saved deep report shows its original date and reanalysis requests fresh checks', async () => {
+  const requests = [];
+  const date = '2026-10-12T10:00:00+00:00';
+  const h = harness(async (url, options) => {
+    requests.push(options.headers);
+    return {ok: true, headers: {get: name => name === 'X-Report-Created-At' && requests.length === 1 ? date : null},
+            json: async () => ({run_id: String(requests.length), ghidra: {export_complete: true}})};
+  });
+  h.run('engine = {available: true}');
+  await h.run('analyzeFiles([{name: "sample.exe", size: 10}])');
+  assert.equal(requests[0]['X-Force-Reanalysis'], '0');
+  assert.equal(h.run('savedReportDate'), date);
+  assert.match(h.run('savedReportNotice()'), /PostgreSQL.*2026.*Реанализ/);
+  await h.run('reanalyze()');
+  assert.equal(requests[1]['X-Analysis-Mode'], 'deep');
+  assert.equal(requests[1]['X-Force-Reanalysis'], '1');
+  assert.equal(h.run('savedReportDate'), null);
+});
+
+test('a saved graph does not block fresh static checks without Ghidra', async () => {
+  const h = harness(async () => ({ok: true, json: async () => ({run_id: 'fresh'})}));
+  h.run('report = {}; selectedFile = {name: "sample.exe", size: 10}; reportMode = "deep"');
+  h.run('savedReportDate = "2026-10-12T10:00:00Z"; engine = {available: false}; updateAnalyzeButton()');
+  assert.equal(h.elements.get('reanalyze').disabled, false);
+  await h.run('reanalyze()');
+  assert.equal(h.run('reportMode'), 'quick');
+});
+
 test('reanalysis does nothing without a report, file, or while busy', () => {
   const h = harness(async () => ({ok: true, json: async () => ({})}));
   h.run('analyzeFiles = () => { globalThis.calls = (globalThis.calls || 0) + 1; }');

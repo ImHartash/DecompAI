@@ -1,4 +1,5 @@
 """Loopback-only browser interface to the same analysis pipeline as the CLI."""
+import hashlib
 import json
 import re
 import tempfile
@@ -60,7 +61,7 @@ class LocalServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
-    def reply(self, status, body, mime="application/json", download=None):
+    def reply(self, status, body, mime="application/json", download=None, *, report_created_at=None):
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -71,6 +72,8 @@ class Handler(BaseHTTPRequestHandler):
                          "base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         if download:
             self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+        if report_created_at is not None:
+            self.send_header("X-Report-Created-At", report_created_at.isoformat())
         self.end_headers()
         self.wfile.write(body)
 
@@ -144,6 +147,9 @@ class Handler(BaseHTTPRequestHandler):
         mode = self.headers.get("X-Analysis-Mode", "quick")
         if mode not in ("quick", "deep"):
             return self.error(400, "Неизвестный режим анализа.")
+        force = self.headers.get("X-Force-Reanalysis", "0")
+        if force not in ("0", "1"):
+            return self.error(400, "Некорректный параметр реанализа.")
         sandbox = self.headers.get("X-Sandbox", "0")
         if sandbox not in ("0", "1"):
             return self.error(400, "Некорректный параметр песочницы.")
@@ -154,6 +160,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(400, "Некорректное имя файла.")
         if not self.server.analysis_slot.acquire(blocking=False):
             return self.error(409, "Идёт другой анализ. Повторите загрузку после его завершения.")
+        report_created_at = None
         try:
             if function_request:
                 try:
@@ -165,6 +172,7 @@ class Handler(BaseHTTPRequestHandler):
                     return self.error(400, "Отчёт или RVA недоступны. Выберите внутреннюю функцию из углублённого отчёта.")
             with tempfile.TemporaryDirectory(prefix="decompai-upload-") as tmp:
                 path = Path(tmp) / "upload.bin"
+                digest = hashlib.sha256() if not function_request and force == "0" else None
                 with path.open("xb") as stream:
                     remaining = size
                     while remaining:
@@ -172,10 +180,18 @@ class Handler(BaseHTTPRequestHandler):
                         if not block:
                             return self.error(400, "Загрузка файла прервана.")
                         stream.write(block)
+                        if digest is not None:
+                            digest.update(block)
                         remaining -= len(block)
+                saved = None
+                if digest is not None:
+                    saved = self.server.reports.find_upload(digest.hexdigest(), filename, size,
+                                                            deep=mode == "deep", sandbox=sandbox == "1")
                 if function_request:
                     report = decompile(path, original, rva, Path(tmp), self.server.out,
                                        ghidra_session=self.server.ghidra_session)
+                elif saved is not None:
+                    report, report_created_at = saved
                 else:
                     report, _ = analyze(path, self.server.out, display_name=filename,
                                         deep=mode == "deep", sandbox=sandbox == "1",
@@ -191,7 +207,7 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(500, "Внутренняя ошибка анализа.")
         finally:
             self.server.analysis_slot.release()
-        self.reply(200, json.dumps(report, ensure_ascii=False).encode())
+        self.reply(200, json.dumps(report, ensure_ascii=False).encode(), report_created_at=report_created_at)
 
 
 def serve(port, out, open_browser=True, *, reuse_ghidra_project=False):

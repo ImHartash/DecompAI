@@ -5,6 +5,7 @@ import os
 import tempfile
 import threading
 import unittest
+from datetime import datetime, timezone
 from pathlib import Path
 from unittest.mock import patch
 from urllib.parse import quote
@@ -50,6 +51,33 @@ class UploadTests(unittest.TestCase):
         self.assertIn(filename.encode(), self.request("GET", root + "findings.txt")[1])
         self.assertEqual(self.request("GET", root + "upload.bin")[0], 404)
 
+    def test_saved_upload_hashes_all_bytes_and_skips_analyzer(self):
+        body = CONTROL + b"x" * (256 * 1024)
+        digest = hashlib.sha256(body).hexdigest()
+        headers = {"X-File-Name": "file.exe", "Content-Type": "application/octet-stream",
+                   "X-Analysis-Mode": "deep", "X-SHA256": "0" * 64}
+        report = dict(run_id="a" * 32, sha256=digest, filename="file.exe")
+        created = datetime.now(timezone.utc)
+        with patch("decompai.database.artifacts.find_upload", return_value=(report, [], created)) as lookup, \
+                patch("decompai.ui.analyze") as analyze:
+            status, data = self.request("POST", "/api/analyze", body, headers)
+            self.assertEqual(status, 200)
+            self.assertEqual(json.loads(data), report)
+            lookup.assert_called_once_with(digest, "file.exe", len(body), deep=True, sandbox=False)
+            analyze.assert_not_called()
+        self.assertEqual(list(self.server.out.iterdir()), [])
+
+    def test_force_and_database_failure_run_analysis(self):
+        headers = {"X-File-Name": "file.exe", "Content-Type": "application/octet-stream"}
+        with patch("decompai.database.artifacts.find_upload", side_effect=OSError) as lookup, \
+                patch("decompai.ui.analyze", return_value=({"run_id": "new"}, None)) as analyze:
+            forced = dict(headers, **{"X-Force-Reanalysis": "1"})
+            self.assertEqual(self.request("POST", "/api/analyze", CONTROL, forced)[0], 200)
+            lookup.assert_not_called()
+            self.assertEqual(self.request("POST", "/api/analyze", CONTROL, headers)[0], 200)
+            lookup.assert_called_once()
+            self.assertEqual(analyze.call_count, 2)
+
     def test_unexpected_analyzer_failure_returns_json(self):
         headers = {"X-File-Name": "file.exe", "Content-Type": "application/octet-stream"}
         with patch("decompai.ui.analyze", side_effect=RuntimeError("boom")):
@@ -62,6 +90,7 @@ class UploadTests(unittest.TestCase):
         headers = {"X-File-Name": "file.exe", "Content-Type": "application/octet-stream"}
         for extra, status in [({"Content-Length": str(MAX_BYTES + 1)}, 413),
                               ({"X-Analysis-Mode": "execute"}, 400),
+                              ({"X-Force-Reanalysis": "bogus"}, 400),
                               ({"X-Sandbox": "1"}, 400),
                               ({"X-Sandbox": "bogus"}, 400),
                               ({"X-Analysis-Profile": "bogus"}, 400), ({"Origin": "https://example.net"}, 403)]:
