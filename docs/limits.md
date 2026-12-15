@@ -334,19 +334,19 @@ python3 scripts/generate_limits.py --check
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `len(filename) > 255` | встроенный предел | [L153](../decompai/ui.py#L153) |
-| `min(remaining, 256 * 1024)` | ограничение диапазона | [L171](../decompai/ui.py#L171) |
+| `len(filename) > 255` | встроенный предел | [L159](../decompai/ui.py#L159) |
+| `min(remaining, 256 * 1024)` | ограничение диапазона | [L179](../decompai/ui.py#L179) |
 
 ## decompai/web/app.js
 
 | Параметр / выражение | Значение | Источник |
 |---|---|---|
-| `return name.length > 1 && (name.endsWith("a") &#124;&#124; name.endsWith("w")) ? name.slice(0, -1) : name;` | встроенный предел | [L492](../decompai/web/app.js#L492) |
-| `? details.args.slice(0, 2).map(a => (a.name &#124;&#124; "arg") + "=" + (a.display ?? a.value ?? "?")).join(", ")` | встроенный предел | [L552](../decompai/web/app.js#L552) |
-| `return parts.join(" · ").slice(0, 300);` | встроенный предел | [L604](../decompai/web/app.js#L604) |
-| `return order.slice(0, 12).map(action => selected.get(action));` | встроенный предел | [L627](../decompai/web/app.js#L627) |
-| `const top = [...counters.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);` | встроенный предел | [L649](../decompai/web/app.js#L649) |
-| `const shown = groups.slice(0, 800);` | встроенный предел | [L717](../decompai/web/app.js#L717) |
+| `return name.length > 1 && (name.endsWith("a") &#124;&#124; name.endsWith("w")) ? name.slice(0, -1) : name;` | встроенный предел | [L504](../decompai/web/app.js#L504) |
+| `? details.args.slice(0, 2).map(a => (a.name &#124;&#124; "arg") + "=" + (a.display ?? a.value ?? "?")).join(", ")` | встроенный предел | [L564](../decompai/web/app.js#L564) |
+| `return parts.join(" · ").slice(0, 300);` | встроенный предел | [L616](../decompai/web/app.js#L616) |
+| `return order.slice(0, 12).map(action => selected.get(action));` | встроенный предел | [L639](../decompai/web/app.js#L639) |
+| `const top = [...counters.entries()].sort((a, b) => b[1] - a[1]).slice(0, 10);` | встроенный предел | [L661](../decompai/web/app.js#L661) |
+| `const shown = groups.slice(0, 800);` | встроенный предел | [L729](../decompai/web/app.js#L729) |
 
 ## decompai/web/call-graph.js
 

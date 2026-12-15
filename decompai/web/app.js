@@ -21,6 +21,7 @@ const stateNames = {
   timeout: ["!", "Лимит времени"], limit: ["!", "Остановлено по лимиту"], unavailable: ["–", "Недоступно"],
 };
 let report = null;
+let savedReportDate = null;
 let busy = false;
 let selectedFile = null;
 let deepMode = false;
@@ -61,6 +62,10 @@ for (const link of document.querySelectorAll('a[href="#stages"]')) link.onclick 
 function nativePE() {
   return ["x86", "AMD64"].includes(report?.pe?.architecture);
 }
+function reanalysisMode() {
+  // A saved graph can be opened even on a machine without Ghidra.
+  return savedReportDate && !engine?.available ? "quick" : reportMode;
+}
 function updateAnalyzeButton() {
   const sandbox = byId("sandbox-optin").checked && sandboxReady;
   byId("deep-label").textContent = sandbox ? "Полный анализ" : "Углублённый анализ";
@@ -71,13 +76,14 @@ function updateAnalyzeButton() {
     : sandbox ? "Ghidra + Speakeasy: эмулятор, не граница безопасности"
     : "Ghidra без запуска загруженной программы";
   const repeat = byId("reanalyze");
-  const deepRepeat = reportMode === "deep";
+  const deepRepeat = reanalysisMode() === "deep";
   repeat.disabled = busy || !report || !selectedFile || (deepRepeat && (!engine?.available || !nativePE()));
   repeat.title = busy ? "Идёт анализ"
     : !report ? "Сначала загрузите файл"
     : !selectedFile ? "Файл больше не выбран в этой вкладке"
     : deepRepeat && !engine?.available ? "Ghidra недоступна для повторного анализа"
-    : "Повторить анализ того же файла" + (deepRepeat ? " с Ghidra" : "");
+    : deepRepeat ? "Повторить углублённый анализ с текущими правилами"
+    : "Повторить статический анализ с текущими правилами";
   byId("sandbox-note").hidden = !sandbox;
 }
 
@@ -133,6 +139,11 @@ function renderThreatTypes(parent, result) {
   if (info?.note) parent.append(empty(info.note));
 }
 
+function savedReportNotice() {
+  return "Отчёт из PostgreSQL от " + new Date(savedReportDate).toLocaleString("ru-RU")
+    + ". Для проверки с текущими правилами нажмите «Реанализ». ";
+}
+
 function showDetection() {
   const sandbox = report?.sandbox;
   const sandboxStatus = sandbox?.status;
@@ -148,7 +159,7 @@ function showDetection() {
       : " Песочница Speakeasy завершилась ошибкой.")
     : report?.route === "needs_sandbox" ? " Песочница не запускалась." : "";
   byId("notice").lastElementChild.textContent = report
-    ? report.reason + suffix
+    ? (savedReportDate ? savedReportNotice() : "") + report.reason + suffix
     : busy ? "Идёт статический анализ файла на этом компьютере."
            : "Файл анализируется на этом компьютере без запуска программы.";
   const matches = byId("matches");
@@ -171,7 +182,7 @@ function showDetection() {
     }
     matches.append(list);
   }
-  if (report?.database?.storage) {
+  if (report?.database?.storage && !savedReportDate) {
     const text = report.database.storage === "saved"
       ? "Результат сохранён в истории анализа PostgreSQL."
       : "Сохранение результата в PostgreSQL не завершилось.";
@@ -428,9 +439,10 @@ function showGhidra() {
   const deep = report?.ghidra;
   if (!deep) return body.append(empty("Загрузите файл и выберите «Углублённый анализ». Здесь появится граф вызовов. Код выбранной функции можно получить по кнопке «Декомпилировать по RVA»."));
   body.append(element("p", deep.reason, "notice"));
-  if (deep.cache?.status === "hit") body.append(empty("Результат Ghidra загружен из БД: " + deep.elapsed_seconds + " с. Повторный запуск Ghidra не потребовался."));
-  if (deep.cache?.status === "saved") body.append(empty("Список функций и связи вызовов сохранены в БД для повторного анализа."));
-  if (deep.cache?.status === "unavailable") body.append(empty("Кэш Ghidra в БД недоступен. Результат текущего анализа сохранён в отчёте."));
+  if (savedReportDate) body.append(empty(savedReportNotice()));
+  else if (deep.cache?.status === "hit") body.append(empty("Результат Ghidra загружен из БД: " + deep.elapsed_seconds + " с. Повторный запуск Ghidra не потребовался."));
+  else if (deep.cache?.status === "saved") body.append(empty("Список функций и связи вызовов сохранены в БД для повторного анализа."));
+  else if (deep.cache?.status === "unavailable") body.append(empty("Кэш Ghidra в БД недоступен. Результат текущего анализа сохранён в отчёте."));
   if (deep.function_count != null) {
     body.append(empty("Всего функций с учётом внешних: " + deep.function_count + " · разобрано функций в файле: " + deep.exported_functions
       + " · разрешённых ссылок вызова: " + (deep.call_count ?? "—")
@@ -778,6 +790,7 @@ function showSandbox() {
   const sandbox = report?.sandbox;
   if (!report) return body.append(empty("Загрузите файл и выберите «Полный анализ» с включённой песочницей."));
   if (!sandbox) return body.append(empty("Песочница не запускалась."));
+  if (savedReportDate) body.append(empty(savedReportNotice()));
   body.append(element("p", sandbox.reason || "", "notice"));
   if (sandbox.status === "skipped" || sandbox.run_id == null) return;
   const [icon, label] = stateNames[sandbox.status] || ["!", sandbox.status || "неизвестно"];
@@ -871,7 +884,7 @@ function showError(text) {
   byId("error").textContent = text;
   byId("error").hidden = !text;
 }
-async function analyzeFiles(files, mode = "quick") {
+async function analyzeFiles(files, mode = "quick", force = false) {
   if (busy || !files.length) return;
   if (files.length !== 1) return showError("Выберите один файл для проверки.");
   const file = files[0];
@@ -903,11 +916,13 @@ async function analyzeFiles(files, mode = "quick") {
     const response = await fetch("/api/analyze", {method: "POST", headers: {
       "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name),
       "X-Analysis-Mode": mode, "X-Sandbox": useSandbox ? "1" : "0",
+      "X-Force-Reanalysis": force ? "1" : "0",
     }, body: file});
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Ошибка анализа.");
     report = result;
-    reportMode = mode;
+    savedReportDate = response.headers?.get("X-Report-Created-At") || null;
+    reportMode = savedReportDate && result.ghidra?.export_complete ? "deep" : mode;
     if (mode === "deep") usePanel(useSandbox ? "sandbox-panel" : "ghidra-panel");
   } catch (err) {
     report = previous;
@@ -926,7 +941,7 @@ async function analyzeFiles(files, mode = "quick") {
 
 function reanalyze() {
   if (!selectedFile || !report || busy) return;
-  analyzeFiles([selectedFile], reportMode);
+  return analyzeFiles([selectedFile], reanalysisMode(), true);
 }
 
 byId("browse").onclick = () => byId("file").click();

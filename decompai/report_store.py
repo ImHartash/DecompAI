@@ -163,6 +163,31 @@ class ReportStore:
         snapshot, records, legacy = self._load(run_id)
         return _compose(snapshot, legacy + records)
 
+    def find_upload(self, digest, filename, size, *, deep, sandbox):
+        """A missing or unusable saved result must not prevent a new analysis."""
+        try:
+            saved = artifacts.find_upload(digest, filename, size, deep=deep, sandbox=sandbox)
+            if saved is None:
+                return None
+            snapshot, records, created_at = saved
+            folder = self._folder(snapshot["run_id"])
+            if sandbox:
+                sandbox_id = snapshot["sandbox"]["run_id"]
+                if not re.fullmatch(r"[a-f0-9]{32}", sandbox_id):
+                    return None
+                assets = self.out / "sandbox" / sandbox_id
+                if not all((assets / name).is_file() for name in
+                           ("sandbox.json", "events.jsonl", "summary.txt", "trace.json")):
+                    return None
+            if not (folder / "snapshot.json").exists():
+                local, legacy = _local_snapshot(folder)
+                if local is not None and local.get("sha256") != digest:
+                    return None
+                records = legacy + records
+            return _compose(snapshot, records), created_at
+        except (psycopg.Error, OSError, ValueError, TypeError, KeyError, AttributeError):
+            return None
+
     def export(self, run_id, name):
         return render(self.view(run_id), name)
 
