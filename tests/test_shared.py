@@ -1,25 +1,45 @@
-﻿import hashlib
+import hashlib
+import importlib.util
 import os
+import socket
 import tempfile
 import threading
+import time
 import unittest
+from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
 from decompai import remote
-from decompai.server import Server
+
+HAS_SERVER = all(importlib.util.find_spec(name) for name in ("fastapi", "uvicorn"))
+if HAS_SERVER:
+    import uvicorn
+    from decompai.server import Reports, create_app
 
 
+@unittest.skipUnless(HAS_SERVER, "Install .[server] to run API integration tests")
 class SharedTests(unittest.TestCase):
     def setUp(self):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
-        server = Server(("127.0.0.1", 0), self.root / "cache", "secret")
-        threading.Thread(target=server.serve_forever, daemon=True).start()
-        self.addCleanup(server.server_close)
-        self.addCleanup(server.shutdown)
-        env = patch.dict(os.environ, DECOMPAI_API_URL="http://127.0.0.1:%d" % server.server_port,
+        sock = socket.socket()
+        sock.bind(("127.0.0.1", 0))
+        port = sock.getsockname()[1]
+        self.addCleanup(sock.close)
+        app = create_app(self.root / "cache", "secret")
+        server = uvicorn.Server(uvicorn.Config(app, log_level="error", ws="none"))
+        thread = threading.Thread(target=server.run, kwargs={"sockets": [sock]}, daemon=True)
+        thread.start()
+        self.addCleanup(thread.join, 5)
+        self.addCleanup(setattr, server, "should_exit", True)
+        deadline = time.monotonic() + 5
+        while not server.started:
+            if not thread.is_alive() or time.monotonic() > deadline:
+                self.fail("Uvicorn did not start")
+            time.sleep(0.01)
+        env = patch.dict(os.environ, DECOMPAI_API_URL="http://127.0.0.1:%d" % port,
                          DECOMPAI_API_TOKEN="secret")
         env.start()
         self.addCleanup(env.stop)
@@ -79,3 +99,34 @@ class SharedTests(unittest.TestCase):
             https.return_value.getresponse.return_value.status = 404
             self.assertIsNone(remote.request("GET", self.digest))
             https.assert_called_once_with("decompai.hqhacks-software.tech", None, timeout=180)
+
+    def test_concurrent_uploads(self):
+        body = self.sample.read_bytes()
+        from decompai.pipeline import analyze
+        with patch("decompai.server.analyze", wraps=analyze) as scan, ThreadPoolExecutor(3) as pool:
+            jobs = [pool.submit(remote.request, "POST", self.digest, body) for _ in range(3)]
+            self.assertEqual(len({job.result()["run_id"] for job in jobs}), 1)
+            self.assertEqual(scan.call_count, 1)
+        self.assertIsNotNone(Reports(self.root / "cache").get(self.digest))
+
+    def test_migration(self):
+        root = self.root / "legacy"
+        root.mkdir()
+        legacy = root / (self.digest + ".json")
+        payload = ('{"sha256":"' + self.digest + '"}').encode()
+        legacy.write_bytes(payload)
+        self.assertEqual(Reports(root).get(self.digest), payload)
+        self.assertEqual(legacy.read_bytes(), payload)
+        self.assertEqual(Reports(root).get(self.digest), payload)
+
+    def test_openapi(self):
+        from urllib.request import urlopen
+        import json
+        base = os.environ["DECOMPAI_API_URL"]
+        with urlopen(base + "/openapi.json") as response:
+            routes = json.load(response)["paths"]
+        post = routes["/v1/reports/{sha256}"]["post"]
+        self.assertIn("application/octet-stream", post["requestBody"]["content"])
+        self.assertIn({"HTTPBearer": []}, post["security"])
+        with urlopen(base + "/health") as response:
+            self.assertTrue(json.load(response)["ok"])
