@@ -70,3 +70,12 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(report["server_run_id"], shared["run_id"])
         self.assertEqual(shared["filename"], "sample.bin")
         self.assertEqual(report["filename"], "local.exe")
+
+    def test_default_api(self):
+        with patch.dict(os.environ, {}, clear=True), patch("http.client.HTTPSConnection") as https:
+            self.assertFalse(remote.enabled())
+            os.environ["DECOMPAI_API_TOKEN"] = "secret"
+            self.assertTrue(remote.enabled())
+            https.return_value.getresponse.return_value.status = 404
+            self.assertIsNone(remote.request("GET", self.digest))
+            https.assert_called_once_with("decompai.hqhacks-software.tech", None, timeout=180)

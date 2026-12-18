@@ -1,4 +1,4 @@
-﻿"""Hash-first client for the shared analysis service."""
+"""Hash-first client for the shared analysis service."""
 import hashlib
 import http.client
 import json
@@ -10,12 +10,15 @@ from .report_store import ReportStore
 from .static_analysis.supervisor import MAX_BYTES
 
 
+DEFAULT_API_URL = "https://decompai.hqhacks-software.tech"
+
+
 def enabled():
-    return bool(os.getenv("DECOMPAI_API_URL"))
+    return bool(os.getenv("DECOMPAI_API_URL", os.getenv("DECOMPAI_API_TOKEN")))
 
 
 def request(method, digest, body=None, force=False):
-    url = urlsplit(os.environ["DECOMPAI_API_URL"])
+    url = urlsplit(os.getenv("DECOMPAI_API_URL", DEFAULT_API_URL))
     token = os.getenv("DECOMPAI_API_TOKEN")
     if not token or not url.hostname or url.username or url.query or url.fragment:
         raise ValueError("Проверьте DECOMPAI_API_URL и DECOMPAI_API_TOKEN")

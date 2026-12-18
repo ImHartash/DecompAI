@@ -1,4 +1,4 @@
-﻿## Общий сервер анализа
+## Общий сервер анализа
 
 В корне проекта на машине с Docker и Compose v2 выполните одну команду.
 
@@ -12,6 +12,8 @@
 
 Порт 8787 открыт только на самом сервере. Для другой машины откройте SSH-туннель командой `ssh -N -L 8787:127.0.0.1:8787 user@server` и оставьте его запущенным. Вместо туннеля можно настроить HTTPS через обратный прокси с лимитом тела 32 МиБ и тайм-аутом 180 секунд. Ограничьте частоту запросов и доступ по сети. Не выставляйте Python-сервер напрямую в интернет.
 
+По умолчанию клиент использует https://decompai.hqhacks-software.tech. Для тестового сервера достаточно задать DECOMPAI_API_TOKEN. Строка с DECOMPAI_API_URL ниже нужна только для локального сервера или SSH-туннеля.
+
 В PowerShell на клиенте после установки из README выполните
 
 ```powershell
@@ -20,7 +22,7 @@ $env:DECOMPAI_API_TOKEN = Read-Host "Ключ API" -MaskInput
 .\.venv\Scripts\decompai.exe ui
 ```
 
-Команда с `-MaskInput` требует PowerShell 7.1+. В Windows PowerShell 5.1 используйте `$env:DECOMPAI_API_TOKEN = (Get-Credential -UserName api -Message "Ключ API в поле пароля").GetNetworkCredential().Password`. Для CLI запустите `.\.venv\Scripts\decompai.exe analyze examples/empty.exe`. Для HTTPS укажите свой адрес, например `https://scan.example.org`. Пересборка клиента не нужна. Удалите переменную URL и перезапустите клиент для локальной работы.
+Команда с `-MaskInput` требует PowerShell 7.1+. В Windows PowerShell 5.1 используйте `$env:DECOMPAI_API_TOKEN = (Get-Credential -UserName api -Message "Ключ API в поле пароля").GetNetworkCredential().Password`. Для CLI запустите `.\.venv\Scripts\decompai.exe analyze examples/empty.exe`. Для HTTPS укажите свой адрес, например `https://scan.example.org`. Пересборка клиента не нужна. Удалите обе переменные DECOMPAI_API_URL и DECOMPAI_API_TOKEN и перезапустите клиент для локальной работы.
 
 Быстрый анализ в UI и обычный analyze проверяют сервер по SHA-256. При отсутствии отчёта клиент отправляет содержимое файла. Кнопка повторного анализа заново загружает файл и обновляет общий результат. Сервер использует имя sample.bin, поэтому проверки маскировки исходного имени пропускаются. Клиент сохраняет копию с исходным именем и собственным run_id. Углублённый анализ, песочница, декомпиляция и CLI с --trace, --static-only или --retry-static работают локально.
 
@@ -36,7 +38,8 @@ $env:DECOMPAI_API_TOKEN = Read-Host "Ключ API" -MaskInput
 
 ```powershell
 $hash = (Get-FileHash examples/empty.exe -Algorithm SHA256).Hash.ToLowerInvariant()
-$uri = "$env:DECOMPAI_API_URL/v1/reports/$hash"
+$base = if ($env:DECOMPAI_API_URL) { $env:DECOMPAI_API_URL } else { "https://decompai.hqhacks-software.tech" }
+$uri = "$base/v1/reports/$hash"
 $headers = @{ Authorization = "Bearer $env:DECOMPAI_API_TOKEN" }
 Invoke-RestMethod $uri -Headers $headers -Method Post -InFile examples/empty.exe -ContentType application/octet-stream
 Invoke-RestMethod $uri -Headers $headers
