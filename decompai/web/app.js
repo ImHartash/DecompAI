@@ -160,6 +160,7 @@ function showDetection() {
     : report?.route === "needs_sandbox" ? " Песочница не запускалась." : "";
   byId("notice").lastElementChild.textContent = report
     ? (savedReportDate ? savedReportNotice() : "") + report.reason + suffix
+    : document.body?.dataset?.remote ? "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер. Отчёт доступен всем с ключом API."
     : busy ? "Идёт статический анализ файла на этом компьютере."
            : "Файл анализируется на этом компьютере без запуска программы.";
   const matches = byId("matches");

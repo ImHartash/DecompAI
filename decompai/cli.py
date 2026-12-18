@@ -6,7 +6,7 @@ from pathlib import Path
 
 import psycopg
 
-from . import database
+from . import database, remote
 from .pipeline import analyze
 from .reporting import describe, safe
 from .static_analysis.supervisor import MAX_BYTES
@@ -78,8 +78,13 @@ def main():
             parser.exit(2, "Не удалось запустить интерфейс: " + safe(exc) + "\n")
         return 0
     try:
-        report, directory = analyze(args.file, args.out, args.static_only, args.trace, deep=args.deep,
-                                    retry_static=args.retry_static)
+        if remote.enabled() and not (args.deep or args.trace or args.static_only or args.retry_static):
+            report, directory = remote.scan(args.file, args.out, args.file.name)
+        else:
+            report, directory = analyze(args.file, args.out, args.static_only, args.trace, deep=args.deep,
+                                        retry_static=args.retry_static)
+    except ValueError as exc:
+        parser.exit(2, safe(exc) + "\n")
     except OSError as exc:
         parser.exit(2, "Не удалось записать отчёт: " + safe(exc) + "\n")
     print(report["verdict"], "—", safe(report["reason"]))

@@ -9,6 +9,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
+from . import remote
 from .errors import ArtifactStorageError
 from .pipeline import analyze
 from .report_store import ReportStore
@@ -98,7 +99,12 @@ class Handler(BaseHTTPRequestHandler):
         path = urlsplit(self.path).path
         if path in ASSETS:
             file, mime = ASSETS[path]
-            self.reply(200, (WEB / file).read_bytes(), mime)
+            data = (WEB / file).read_bytes()
+            if remote.enabled() and file == "index.html":
+                data = data.replace(b'<body>', b'<body data-remote="1">')
+                data = data.replace("Файл анализируется на этом компьютере без запуска программы.".encode(),
+                                    "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер.".encode())
+            self.reply(200, data, mime)
         elif path == "/api/engine":
             self.reply(200, json.dumps(availability(), ensure_ascii=False).encode())
         elif path == "/api/sandbox":
@@ -184,12 +190,15 @@ class Handler(BaseHTTPRequestHandler):
                             digest.update(block)
                         remaining -= len(block)
                 saved = None
-                if digest is not None:
+                shared = remote.enabled() and mode == "quick" and not function_request
+                if digest is not None and not shared:
                     saved = self.server.reports.find_upload(digest.hexdigest(), filename, size,
                                                             deep=mode == "deep", sandbox=sandbox == "1")
                 if function_request:
                     report = decompile(path, original, rva, Path(tmp), self.server.out,
                                        ghidra_session=self.server.ghidra_session)
+                elif shared:
+                    report, _ = remote.scan(path, self.server.out, filename, force == "1")
                 elif saved is not None:
                     report, report_created_at = saved
                 else:

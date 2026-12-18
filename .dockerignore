@@ -1,0 +1,6 @@
+*
+!pyproject.toml
+!decompai/
+!decompai/**
+**/__pycache__/
+**/*.pyc
