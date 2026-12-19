@@ -17,7 +17,7 @@ def enabled():
 
 
 def _exchange(profile, method, path, body=None, force=False, *, check=False):
-    if not profile:
+    if not profile or profile.paused:
         raise ValueError("Общий сервер не настроен.")
     url = urlsplit(profile.url)
     token = profile.token

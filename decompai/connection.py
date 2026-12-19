@@ -14,6 +14,7 @@ class Connection:
     token: str = field(repr=False)
     name: str = ""
     environment: bool = False
+    paused: bool = False
 
 
 def profile_path():
@@ -43,7 +44,7 @@ def _dpapi(data, *, decrypt):
 
 def save(connection):
     data = json.dumps(dict(url=connection.url, token=connection.token,
-                           name=connection.name)).encode()
+                           name=connection.name, paused=connection.paused)).encode()
     if os.name == "nt":
         data = _dpapi(data, decrypt=False)
     path = profile_path()
@@ -57,7 +58,8 @@ def save(connection):
         Path(pending).unlink(missing_ok=True)
 
 
-def load():
+def load(*, include_paused=False):
+    """Only the connection settings UI needs access to a paused profile."""
     if os.getenv("DECOMPAI_API_URL") or os.getenv("DECOMPAI_API_TOKEN"):
         return Connection(os.getenv("DECOMPAI_API_URL", DEFAULT_API_URL),
                           os.getenv("DECOMPAI_API_TOKEN", ""), environment=True)
@@ -71,6 +73,11 @@ def load():
         obj = json.loads(data)
         if not all(isinstance(obj[key], str) for key in ("url", "token", "name")):
             raise ValueError()
-        return Connection(obj["url"], obj["token"], obj["name"])
+        paused = obj.get("paused", False)
+        if not isinstance(paused, bool):
+            raise ValueError()
+        if paused and not include_paused:
+            return None
+        return Connection(obj["url"], obj["token"], obj["name"], paused=paused)
     except (ValueError, KeyError, TypeError) as exc:
         raise ValueError("Повреждены настройки подключения. Удалите ~/.decompai/connection.") from exc

@@ -6,6 +6,7 @@ import secrets
 import tempfile
 import threading
 import webbrowser
+from dataclasses import replace
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
@@ -47,13 +48,18 @@ def sandbox_mime(name):
 
 class LocalServer(ThreadingHTTPServer):
     def __init__(self, port, out, *, reuse_ghidra_project=False):
-        self.profile = connection.load()
+        self.profile = connection.load(include_paused=True)
         self.connection_version = secrets.token_hex(12)
         self.ghidra_session = ProjectSession() if reuse_ghidra_project else None
         super().__init__(("127.0.0.1", port), Handler)
         self.out = out.resolve()
         self.reports = ReportStore(self.out)
         self.analysis_slot = threading.BoundedSemaphore(1)
+
+    @property
+    def active_profile(self):
+        profile = self.profile
+        return profile if profile and not profile.paused else None
 
     def service_actions(self):
         if self.ghidra_session:
@@ -112,10 +118,13 @@ class Handler(BaseHTTPRequestHandler):
                 version = self.server.connection_version
                 mode = "Локальный режим"
                 notice = "Быстрый анализ выполняется на этом компьютере. Общий сервер не настроен."
-                if self.server.profile is not None:
+                if self.server.profile:
+                    data = data.replace(b'<body>', b'<body data-configured="1">')
+                    notice = "Локальный режим. Файл и SHA-256 не отправляются на общий сервер."
+                if self.server.active_profile:
                     mode = "Общий сервер"
                     notice = "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер."
-                    data = data.replace(b'<body>', b'<body data-remote="1">')
+                    data = data.replace(b'<body ', b'<body data-remote="1" ', 1)
                 data = data.replace(b"<body", b'<body data-connection="' + version.encode() + b'"', 1)
                 data = data.replace(b"{{mode}}", mode.encode()).replace(b"{{upload_notice}}", notice.encode())
             self.reply(200, data, mime)
@@ -151,10 +160,12 @@ class Handler(BaseHTTPRequestHandler):
             self.error(404, "Страница не найдена.")
 
     def history(self, run_id, version, confirmation=None):
-        profile = self.server.profile
-        if not profile or self.headers.get("X-Connection-Version") != self.server.connection_version:
-            return self.error(409, "Проверьте подключение и обновите страницу.")
+        if not self.server.analysis_slot.acquire(blocking=False):
+            return self.error(409, "Дождитесь завершения текущего запроса.")
         try:
+            profile = self.server.active_profile
+            if not profile or self.headers.get("X-Connection-Version") != self.server.connection_version:
+                return self.error(409, "Проверьте подключение и обновите страницу.")
             snapshot = self.server.reports.snapshot(run_id)
             value = remote.history(profile, snapshot, version=version, confirmation=confirmation)
             self.reply(200, json.dumps(value, ensure_ascii=False).encode(),
@@ -163,12 +174,16 @@ class Handler(BaseHTTPRequestHandler):
             self.error(400, str(exc))
         except (KeyError, IndexError, TypeError, OSError, ArtifactStorageError):
             self.error(400, "Не удалось прочитать отчёт или историю.")
+        finally:
+            self.server.analysis_slot.release()
 
     def connection_status(self):
         profile = self.server.profile
         external = bool(profile and profile.environment)
         return self.reply(200, json.dumps({
-            "connected": bool(profile),
+            "connected": bool(self.server.active_profile),
+            "configured": bool(profile),
+            "version": self.server.connection_version,
             "environment": external,
             "url": profile.url if profile and not external else connection.DEFAULT_API_URL,
             "name": profile.name if profile else "",
@@ -178,8 +193,6 @@ class Handler(BaseHTTPRequestHandler):
         if (self.headers.get("Origin") != "http://" + self.headers["Host"]
                 or self.headers.get("Content-Type") != "application/json"):
             return self.error(403, "Откройте настройки в локальном интерфейсе.")
-        if self.server.profile and self.server.profile.environment:
-            return self.error(409, "Настройки заданы через переменные окружения.")
         if not self.server.analysis_slot.acquire(blocking=False):
             return self.error(409, "Дождитесь завершения анализа.")
         try:
@@ -189,7 +202,22 @@ class Handler(BaseHTTPRequestHandler):
             data = json.loads(self.rfile.read(length))
             if not isinstance(data, dict):
                 return self.error(400, "Проверьте параметры подключения.")
-            if data == {"disconnect": True}:
+            profile = self.server.profile
+            version = self.headers.get("X-Connection-Version")
+            if version is not None and version != self.server.connection_version:
+                return self.error(409, "Настройки подключения изменились. Обновите страницу.")
+            if set(data) == {"mode"} and data["mode"] in ("local", "server"):
+                if not profile or not version:
+                    return self.error(409, "Проверьте подключение и обновите страницу.")
+                updated = replace(profile, paused=data["mode"] == "local")
+                if not profile.environment:
+                    if connection.load(include_paused=True) != profile:
+                        return self.error(409, "Профиль изменён в другом окне. Перезапустите клиент.")
+                    connection.save(updated)
+                self.server.profile = updated
+            elif profile and profile.environment:
+                return self.error(409, "Настройки заданы через переменные окружения.")
+            elif data == {"disconnect": True}:
                 connection.profile_path().unlink(missing_ok=True)
                 self.server.profile = None
             elif all(isinstance(data.get(key), str) for key in ("url", "token")):
@@ -199,6 +227,7 @@ class Handler(BaseHTTPRequestHandler):
             else:
                 return self.error(400, "Укажите адрес и ключ.")
             self.server.connection_version = secrets.token_hex(12)
+            self.connection_status()
         except (json.JSONDecodeError, UnicodeError):
             return self.error(400, "Проверьте адрес сервера и формат ключа.")
         except ValueError as exc:
@@ -207,7 +236,6 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(500, "Не удалось изменить настройки в профиле пользователя.")
         finally:
             self.server.analysis_slot.release()
-        self.connection_status()
 
     def do_POST(self):
         if not self.local_request():
@@ -279,7 +307,7 @@ class Handler(BaseHTTPRequestHandler):
                             digest.update(block)
                         remaining -= len(block)
                 saved = None
-                shared = self.server.profile is not None and mode == "quick" and not function_request
+                shared = self.server.active_profile is not None and mode == "quick" and not function_request
                 if digest is not None and not shared:
                     saved = self.server.reports.find_upload(digest.hexdigest(), filename, size,
                                                             deep=mode == "deep", sandbox=sandbox == "1")
@@ -288,7 +316,7 @@ class Handler(BaseHTTPRequestHandler):
                                        ghidra_session=self.server.ghidra_session)
                 elif shared:
                     report, _ = remote.scan(path, self.server.out, filename, force == "1",
-                                            profile=self.server.profile)
+                                            profile=self.server.active_profile)
                     report_source = {"HIT": "server_hit", "MISS": "server_miss",
                                      "BYPASS": "server_bypass"}.get(report.get("server_cache"), "server")
                 elif saved is not None:

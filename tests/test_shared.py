@@ -179,13 +179,15 @@ class SharedTests(unittest.TestCase):
         with urlopen(base + "/health") as response:
             self.assertTrue(json.load(response)["ok"])
 
-    def api(self, method, path, token, body=None, *, base=None, origin=None):
+    def api(self, method, path, token, body=None, *, base=None, origin=None, version=None):
         import json
         from http.client import HTTPConnection
         from urllib.parse import urlsplit
         target = urlsplit(base or os.environ["DECOMPAI_API_URL"])
         client = HTTPConnection(target.hostname, target.port, timeout=10)
         headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        if version:
+            headers["X-Connection-Version"] = version
         if origin:
             headers["Origin"] = origin
         try:
@@ -411,6 +413,95 @@ class SharedTests(unittest.TestCase):
                 self.assertFalse(connection.load().token)
             self.assertFalse(change({"disconnect": True})[1]["connected"])
             self.assertIsNone(connection.load())
+
+    def test_local_switch_keeps_key_and_never_contacts_shared_api(self):
+        import json
+        from http.client import HTTPConnection
+        from decompai.ui import LocalServer
+        url = os.environ.pop("DECOMPAI_API_URL")
+        token = os.environ.pop("DECOMPAI_API_TOKEN")
+        with patch("decompai.connection._dpapi", side_effect=lambda data, **kw: data[::-1]):
+            # Profiles written before the mode switch have no paused field.
+            path = connection.profile_path()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            data = json.dumps(dict(url=url, token=token, name="Test")).encode()
+            path.write_bytes(data[::-1] if os.name == "nt" else data)
+            ui = LocalServer(0, self.root / "client")
+            threading.Thread(target=ui.serve_forever, daemon=True).start()
+            self.addCleanup(ui.server_close)
+            self.addCleanup(ui.shutdown)
+            base = "http://127.0.0.1:%d" % ui.server_port
+
+            def switch(mode, version):
+                return self.api("POST", "/api/connection", "unused", {"mode": mode},
+                                base=base, origin=base, version=version)
+
+            def scan(version, force=False):
+                client = HTTPConnection("127.0.0.1", ui.server_port, timeout=30)
+                try:
+                    client.request("POST", "/api/analyze", self.sample.read_bytes(), {
+                        "Content-Type": "application/octet-stream", "X-File-Name": "demo.exe",
+                        "X-Connection-Version": version, "X-Force-Reanalysis": "1" if force else "0"})
+                    response = client.getresponse()
+                    return response.status, response.getheader("X-Report-Source"), json.loads(response.read())
+                finally:
+                    client.close()
+
+            old = ui.connection_version
+            self.assertEqual(ui.active_profile.token, token)
+            self.assertEqual(switch("local", None)[0], 409)
+            self.assertEqual(switch("bad", old)[0], 400)
+            with ui.analysis_slot:
+                self.assertEqual(switch("local", old)[0], 409)
+            with patch("decompai.remote._exchange") as exchange:
+                status, state = switch("local", old)
+                self.assertEqual(status, 200)
+                self.assertFalse(state["connected"])
+                self.assertTrue(state["configured"])
+                self.assertNotIn(token, str(state))
+                self.assertIsNone(connection.load())
+                self.assertFalse(remote.enabled())
+                self.assertEqual(connection.load(include_paused=True).token, token)
+                with LocalServer(0, self.root / "client") as restarted:
+                    self.assertIsNone(restarted.active_profile)
+                    self.assertTrue(restarted.profile.paused)
+                version = state["version"]
+                self.assertEqual(scan(old)[0], 409)
+                self.assertEqual(switch("server", old)[0], 409)
+                for force in (False, True):
+                    status, source, result = scan(version, force)
+                    self.assertEqual((status, source), (200, "local_new"))
+                    self.assertNotIn("server_run_id", result)
+                history = "/api/history/" + result["run_id"]
+                for method in ("GET", "POST"):
+                    self.assertEqual(self.api(method, history, "unused", base=base, origin=base,
+                                              version=version)[0], 409)
+                status, state = switch("server", version)
+                self.assertEqual(status, 200)
+                self.assertTrue(state["connected"])
+                self.assertEqual(connection.load().token, token)
+                self.assertEqual(scan(version)[0], 409)
+                exchange.assert_not_called()
+            self.assertEqual(scan(state["version"])[1], "server_miss")
+            self.assertEqual(scan(state["version"])[1], "server_hit")
+
+    def test_environment_switch_does_not_save_credentials(self):
+        from decompai.ui import LocalServer
+        with LocalServer(0, self.root / "client") as ui:
+            threading.Thread(target=ui.serve_forever, daemon=True).start()
+            base = "http://127.0.0.1:%d" % ui.server_port
+            try:
+                for mode in ("local", "server"):
+                    status, state = self.api("POST", "/api/connection", "unused", {"mode": mode},
+                                             base=base, origin=base, version=ui.connection_version)
+                    self.assertEqual(status, 200)
+                    self.assertEqual(state["connected"], mode == "server")
+                    self.assertTrue(state["environment"])
+                    self.assertFalse(connection.profile_path().exists())
+                    self.assertEqual(self.api("POST", "/api/connection", "unused", {"disconnect": True},
+                                              base=base, origin=base)[0], 409)
+            finally:
+                ui.shutdown()
 
     def test_private_entry_and_public_page(self):
         from http.client import HTTPConnection

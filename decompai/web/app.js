@@ -882,7 +882,9 @@ function analysisSource(result, shared, pending, deep) {
   }
   if (!result) return shared
     ? "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер."
-    : "Локальный режим. Нажмите «Подключение», чтобы использовать общий сервер.";
+    : document.body?.dataset?.configured
+      ? "Локальный режим. Файл и SHA-256 не отправляются на общий сервер."
+      : "Локальный режим. Нажмите «Подключение», чтобы использовать общий сервер.";
   if (reportSource === "local_db" || savedReportDate)
     return "Локальная база PostgreSQL · готовый отчёт без повторного анализа.";
   if (reportSource === "local_new" || !result.server_run_id)
@@ -938,7 +940,7 @@ function showError(text) {
   byId("error").hidden = !text;
 }
 async function analyzeFiles(files, mode = "quick", force = false) {
-  if (busy || !files.length) return;
+  if (busy || document.body?.dataset?.switching || !files.length) return;
   if (files.length !== 1) return showError("Выберите один файл для проверки.");
   const file = files[0];
   if (file.size > 32 * 1024 * 1024) return showError("Файл превышает лимит 32 МиБ. Выберите файл меньшего размера.");
