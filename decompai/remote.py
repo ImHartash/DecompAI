@@ -14,7 +14,7 @@ DEFAULT_API_URL = "https://decompai.hqhacks-software.tech"
 
 
 def enabled():
-    return bool(os.getenv("DECOMPAI_API_URL", os.getenv("DECOMPAI_API_TOKEN")))
+    return bool(os.getenv("DECOMPAI_API_URL") or os.getenv("DECOMPAI_API_TOKEN"))
 
 
 def request(method, digest, body=None, force=False):
@@ -37,11 +37,15 @@ def request(method, digest, body=None, force=False):
         response = conn.getresponse()
         if response.status == 404 and method == "GET":
             return None
+        if response.status == 401:
+            raise ValueError("Сервер отклонил ключ (HTTP 401). Проверьте DECOMPAI_API_TOKEN.")
         if response.status != 200:
             raise ValueError(f"Ошибка API DecompAI (HTTP {response.status})")
         report = json.loads(response.read())
         if not isinstance(report, dict) or report.get("sha256") != digest:
             raise ValueError("SHA-256 ответа API не совпадает")
+        cache = response.getheader("X-Cache")
+        report["server_cache"] = cache if cache in ("HIT", "MISS", "BYPASS") else "UNKNOWN"
         return report
     except (OSError, http.client.HTTPException) as exc:
         raise ValueError("Нет связи с API DecompAI") from exc

@@ -26,7 +26,7 @@
   <header class="topbar">
     <div class="bar-inner">
       <div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M2 3h15l13 13-13 13H2v-8h12l5-5-5-5H2z"/></svg>decomp<span>[ai]</span></div>
-      <a class="header-link" href="#report">Отчёт</a><a class="header-link" href="#stages">Этапы проверки</a><span class="local"><i></i>Локальный режим</span>
+      <a class="header-link" href="#report">Отчёт</a><a class="header-link" href="#stages">Этапы проверки</a><span class="local"><i></i>{{mode}}</span>
     </div>
   </header>
   <main class="workspace">
@@ -55,6 +55,7 @@
       <button id="browse" class="primary"><svg class="icon"><use href="#i-folder"/></svg>Выбрать файл</button>
       <input id="file" type="file" hidden>
     </section>
+    <p id="analysis-source" role="status">{{upload_notice}}</p>
     <p id="error" role="alert" hidden></p>
     <section id="report" class="summary" aria-label="Сводка проверки">
       <div class="gauge-card"><div id="gauge" class="gauge"><strong id="count">—</strong><span>находок</span></div></div>
@@ -90,7 +91,7 @@
       <button class="tab" data-panel="sandbox-panel" aria-pressed="false"><svg class="icon"><use href="#i-activity"/></svg>Песочница</button>
     </nav>
     <div id="detection">
-      <div id="notice" class="notice"><svg class="icon"><use href="#i-shield"/></svg><span>Файл анализируется на этом компьютере без запуска программы.</span></div>
+      <div id="notice" class="notice"><svg class="icon"><use href="#i-shield"/></svg><span>{{upload_notice}}</span></div>
       <div id="matches"></div>
       <section><div class="section-title"><h2>Этапы проверки</h2><span id="stage-summary"></span></div><div id="stages" class="stage-grid"></div></section>
     </div>
@@ -99,7 +100,7 @@
     <section id="ghidra-panel" hidden><h2 class="panel-title">Углублённый статический анализ</h2><div id="ghidra-content"></div></section>
     <section id="sandbox-panel" hidden><h2 class="panel-title">Песочница Speakeasy</h2><div id="sandbox-content"></div></section>
     <footer id="exports" hidden><span>Скачать отчёт</span><a id="json-export" download><svg class="icon"><use href="#i-download"/></svg>JSON</a><a id="txt-export" download><svg class="icon"><use href="#i-download"/></svg>TXT с ASM</a></footer>
-    <div class="workspace-footer"><span>decomp[ai]</span><span>Локальный анализ. Без запуска файла.</span></div>
+    <div class="workspace-footer"><span>decomp[ai]</span><span>Статический анализ без запуска файла.</span></div>
   </main>
   <template id="call-graph-template">
     <section class="call-graph" aria-labelledby="graph-title">

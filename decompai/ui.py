@@ -100,10 +100,14 @@ class Handler(BaseHTTPRequestHandler):
         if path in ASSETS:
             file, mime = ASSETS[path]
             data = (WEB / file).read_bytes()
-            if remote.enabled() and file == "index.html":
-                data = data.replace(b'<body>', b'<body data-remote="1">')
-                data = data.replace("Файл анализируется на этом компьютере без запуска программы.".encode(),
-                                    "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер.".encode())
+            if file == "index.html":
+                mode = "Локальный режим"
+                notice = "Быстрый анализ выполняется на этом компьютере. Общий сервер не настроен."
+                if remote.enabled():
+                    mode = "Общий сервер"
+                    notice = "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер."
+                    data = data.replace(b'<body>', b'<body data-remote="1">')
+                data = data.replace(b"{{mode}}", mode.encode()).replace(b"{{upload_notice}}", notice.encode())
             self.reply(200, data, mime)
         elif path == "/api/engine":
             self.reply(200, json.dumps(availability(), ensure_ascii=False).encode())

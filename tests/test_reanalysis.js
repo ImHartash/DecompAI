@@ -121,3 +121,11 @@ test('button stays disabled until a report and the original file are available',
   h.run('report = {pe: {architecture: "AMD64"}}; selectedFile = {name: "sample.exe"}; updateAnalyzeButton()');
   assert.equal(h.elements.get('reanalyze').disabled, false);
 });
+
+test('report source distinguishes a server cache hit from local analysis', () => {
+  const h = harness(async () => {});
+  assert.match(h.run('analysisSource(null, false, false, false)'), /DECOMPAI_API_TOKEN/);
+  assert.match(h.run('analysisSource({server_run_id: "one", server_cache: "HIT"}, true)'), /HIT/);
+  assert.match(h.run('analysisSource({server_run_id: "two", server_cache: "MISS"}, true)'), /MISS/);
+  assert.match(h.run('analysisSource({}, true, false, true)'), /этот компьютер/);
+});

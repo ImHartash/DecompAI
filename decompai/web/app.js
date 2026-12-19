@@ -160,7 +160,7 @@ function showDetection() {
     : report?.route === "needs_sandbox" ? " Песочница не запускалась." : "";
   byId("notice").lastElementChild.textContent = report
     ? (savedReportDate ? savedReportNotice() : "") + report.reason + suffix
-    : document.body?.dataset?.remote ? "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер. Отчёт доступен всем с ключом API."
+    : document.body?.dataset?.remote && !deepMode ? "Отчёт будет доступен всем пользователям с ключом API."
     : busy ? "Идёт статический анализ файла на этом компьютере."
            : "Файл анализируется на этом компьютере без запуска программы.";
   const matches = byId("matches");
@@ -843,7 +843,24 @@ function showSandbox() {
   }
 }
 
+function analysisSource(result, shared, pending, deep) {
+  if (pending) {
+    if (deep) return "Углублённый анализ выполняется на этом компьютере.";
+    if (shared) return "Запрашиваем отчёт у общего сервера…";
+    return "Проверяем файл на этом компьютере…";
+  }
+  if (!result) return shared
+    ? "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер."
+    : "Локальный режим. Для общего анализа задайте DECOMPAI_API_TOKEN и перезапустите клиент.";
+  if (!result.server_run_id) return "Источник отчёта — этот компьютер.";
+  if (result.server_cache === "HIT") return "Общий сервер · готовый отчёт из кэша (HIT).";
+  if (result.server_cache === "MISS") return "Общий сервер · выполнен новый анализ (MISS).";
+  if (result.server_cache === "BYPASS") return "Общий сервер · отчёт не сохранён в кэше (BYPASS).";
+  return "Источник отчёта — общий сервер.";
+}
+
 function updateReport(file) {
+  byId("analysis-source").textContent = analysisSource(report, document.body?.dataset?.remote, busy, deepMode);
   renderThreatTypes(byId("threat-types"), report);
   let status = "Ожидание файла", tone = "";
   if (busy) {

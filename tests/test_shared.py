@@ -51,6 +51,8 @@ class SharedTests(unittest.TestCase):
         with patch("decompai.remote.request", wraps=remote.request) as calls:
             second, folder = remote.scan(self.sample, self.root, "two.exe")
             calls.assert_called_once_with("GET", self.digest)
+        self.assertEqual(first["server_cache"], "MISS")
+        self.assertEqual(second["server_cache"], "HIT")
         self.assertEqual(first["server_run_id"], second["server_run_id"])
         self.assertEqual(second["filename"], "two.exe")
         self.assertTrue((folder / "report.json").is_file())
@@ -80,7 +82,11 @@ class SharedTests(unittest.TestCase):
         conn = HTTPConnection("127.0.0.1", ui.server_port, timeout=30)
         self.addCleanup(conn.close)
         conn.request("GET", "/")
-        self.assertIn(b'data-remote="1"', conn.getresponse().read())
+        page = conn.getresponse().read().decode()
+        self.assertIn('data-remote="1"', page)
+        self.assertIn("Общий сервер", page)
+        self.assertNotIn("Локальный режим", page)
+        self.assertNotIn("secret", page)
         conn.request("POST", "/api/analyze", self.sample.read_bytes(),
                      {"Content-Type": "application/octet-stream", "X-File-Name": "local.exe"})
         response = conn.getresponse()
@@ -90,6 +96,40 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(report["server_run_id"], shared["run_id"])
         self.assertEqual(shared["filename"], "sample.bin")
         self.assertEqual(report["filename"], "local.exe")
+
+    def test_two_clients_and_invalid_key(self):
+        import json
+        from http.client import HTTPConnection
+        from decompai.ui import LocalServer
+
+        def submit(name):
+            ui = LocalServer(0, self.root / name)
+            threading.Thread(target=ui.serve_forever, daemon=True).start()
+            self.addCleanup(ui.server_close)
+            self.addCleanup(ui.shutdown)
+            conn = HTTPConnection("127.0.0.1", ui.server_port, timeout=30)
+            self.addCleanup(conn.close)
+            conn.request("POST", "/api/analyze", self.sample.read_bytes(),
+                         {"Content-Type": "application/octet-stream", "X-File-Name": name + ".exe"})
+            response = conn.getresponse()
+            return response.status, json.loads(response.read())
+
+        with patch("decompai.ui.analyze") as local:
+            status, first = submit("alice")
+            self.assertEqual(status, 200)
+            self.assertEqual(first["server_cache"], "MISS")
+            with patch("decompai.remote.request", wraps=remote.request) as calls:
+                status, second = submit("bob")
+                calls.assert_called_once_with("GET", self.digest)
+            self.assertEqual(status, 200)
+            self.assertEqual(second["server_cache"], "HIT")
+            self.assertEqual(first["server_run_id"], second["server_run_id"])
+            self.assertNotEqual(first["run_id"], second["run_id"])
+            os.environ["DECOMPAI_API_TOKEN"] = "invalid"
+            status, error = submit("wrong-key")
+            self.assertEqual(status, 400)
+            self.assertIn("401", error["error"])
+            local.assert_not_called()
 
     def test_default_api(self):
         with patch.dict(os.environ, {}, clear=True), patch("http.client.HTTPSConnection") as https:

@@ -42,6 +42,7 @@ h1 { font-size: clamp(29px, 3vw, 39px); font-weight: 650; letter-spacing: -.047e
 .drop-zone.over::before { opacity: .55; }
 .drop-copy h2 { font-size: 21px; font-weight: 620; }
 .drop-copy p span { padding: 0 3px; }
+#analysis-source { color: var(--muted); font-size: 13px; margin: 10px 0 0; line-height: 1.5; }
 .primary { display: flex; align-items: center; justify-content: center; gap: 9px; margin-left: auto; padding: 10px 17px; border: 1px solid #a9c0ff; border-radius: 6px; color: #192740; background: #d4f53c; font-size: 14px; font-weight: 650; white-space: nowrap; }
 .primary:hover { background: #b7cbff; }
 #error { margin-top: 10px; color: var(--red); }
