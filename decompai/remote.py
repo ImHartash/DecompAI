@@ -2,10 +2,11 @@
 import hashlib
 import http.client
 import json
+import re
 import uuid
 from urllib.parse import urlsplit
 
-from . import connection
+from . import __version__, connection
 from .pipeline import supplement_indicators
 from .report_store import ReportStore
 from .static_analysis.supervisor import MAX_BYTES
@@ -31,6 +32,9 @@ def _exchange(profile, method, path, body=None, force=False, *, check=False):
         raise ValueError("Для удалённого API требуется HTTPS")
     conn = client(url.hostname, url.port, timeout=10 if check else 180)
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream"}
+    if isinstance(body, dict):
+        headers["Content-Type"] = "application/json"
+        body = json.dumps(body).encode()
     if force:
         headers["X-Force-Reanalysis"] = "1"
     try:
@@ -42,6 +46,12 @@ def _exchange(profile, method, path, body=None, force=False, *, check=False):
             return None, None
         if response.status == 401:
             raise ValueError("Сервер отклонил ключ (HTTP 401). Проверьте персональный ключ.")
+        if response.status == 403:
+            raise ValueError("Ключ не разрешает эту операцию (HTTP 403).")
+        if response.status == 409:
+            raise ValueError("Отчёт изменился. Откройте историю повторно.")
+        if response.status == 429:
+            raise ValueError("Достигнут лимит записи. Повторите через минуту (HTTP 429).")
         if response.status != 200:
             raise ValueError(f"Ошибка API DecompAI (HTTP {response.status})")
         data = response.read(4096) if check else response.read()
@@ -85,8 +95,70 @@ def scan(path, out, filename, force=False, *, profile=None):
     digest = hashlib.sha256(body).hexdigest()
     report = None if force else request("GET", digest, profile=profile)
     if report is None:
+        user, _ = _exchange(profile, "GET", "/v1/me", check=True)
+        action = "refresh" if force else "upload"
+        # Older servers return only the name and allow both operations.
+        if "permissions" in user and action not in user["permissions"]:
+            message = "Ключ не разрешает реанализ." if force else "Отчёта на сервере нет. Ключ только для чтения."
+            raise ValueError(message + " Файл не отправлен.")
         report = request("POST", digest, body, force, profile=profile)
     report["server_run_id"] = report["run_id"]
     report.update(filename=filename, run_id=uuid.uuid4().hex)
     supplement_indicators(report, body)
     return report, ReportStore(out).save(report)
+
+
+def preview(report, current):
+    """Only share bounded counts and external rule identifiers, never evidence or paths."""
+    shared = report.get("server_run_id")
+    if shared and (shared != current["run_id"] or report.get("indicator_source") != "local"):
+        return []
+    findings = report.get("findings", [])
+    rules = [f["rule"] for f in findings if f.get("rule_file")]
+    counts = {
+        "database_hash": int(bool(report.get("database", {}).get("hash_match"))),
+        "external_yara": len(rules),
+        "certificate_lookup": sum(f["rule"].startswith("CSCB_") for f in findings),
+    }
+    if not shared:
+        ghidra = report.get("ghidra") or {}
+        if ghidra.get("export_complete"):
+            counts["ghidra"] = len(ghidra.get("functions", []))
+        sandbox = report.get("sandbox") or {}
+        if sandbox.get("requested") and sandbox.get("data_status") != "insufficient":
+            counts["sandbox"] = sandbox.get("event_count", 0)
+    result = []
+    for stage, count in counts.items():
+        if (report["stages"].get(stage) != "completed"
+                or current["stages"].get(stage) == "completed"):
+            continue
+        entry = dict(stage=stage, count=count, version=__version__)
+        if stage == "external_yara":
+            entry["rules"] = sorted({r for r in rules if re.fullmatch(r"[a-zA-Z0-9_]{1,96}", r)})[:20]
+        result.append(entry)
+    return result
+
+
+def history(profile, report, *, version=None, confirmation=None):
+    digest = report.get("sha256") or ""
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("Нет SHA-256 для поиска на сервере.")
+    path = "/v1/reports/" + digest
+    suffix = "/versions/" + version if version else "/history"
+    data, _ = _exchange(profile, "GET", path + suffix)
+    if not data:
+        raise ValueError("История недоступна. Проверьте наличие отчёта и версию API.")
+    if data.get("sha256") != digest or (version and data.get("run_id") != version):
+        raise ValueError("Ответ сервера не соответствует запросу.")
+    if version:
+        return data
+    current = data["revisions"][0]
+    stages = preview(report, current) if "publish" in data["permissions"] else []
+    payload = dict(run_id=current["run_id"], stages=stages)
+    checksum = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()
+    if confirmation is not None:
+        if not stages or confirmation != checksum:
+            raise ValueError("Сводка изменилась или недоступна. Обновите историю.")
+        return _exchange(profile, "POST", path + "/supplements", payload)[0]
+    data.update(preview=stages, confirmation=checksum)
+    return data

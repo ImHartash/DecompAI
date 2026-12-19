@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/app.css">
   <script defer src="/call-graph.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/history.js"></script>
   <script defer src="/connection.js"></script>
 </head>
 <body>
@@ -107,6 +108,7 @@
       <button class="tab" data-panel="evidence" aria-pressed="false"><svg class="icon"><use href="#i-layers"/></svg>Доказательства</button>
       <button class="tab" data-panel="ghidra-panel" aria-pressed="false"><svg class="icon"><use href="#i-chip"/></svg>Код Ghidra</button>
       <button class="tab" data-panel="sandbox-panel" aria-pressed="false"><svg class="icon"><use href="#i-activity"/></svg>Песочница</button>
+      <button id="history-tab" class="tab" data-panel="history-panel" aria-pressed="false" title="Запросить историю по SHA-256 на общем сервере">История и дополнения</button>
     </nav>
     <div id="detection">
       <div id="notice" class="notice"><svg class="icon"><use href="#i-shield"/></svg><span>{{upload_notice}}</span></div>
@@ -117,6 +119,10 @@
     <section id="evidence" hidden><h2 class="panel-title">Доказательства</h2><div id="evidence-content"></div></section>
     <section id="ghidra-panel" hidden><h2 class="panel-title">Углублённый статический анализ</h2><div id="ghidra-content"></div></section>
     <section id="sandbox-panel" hidden><h2 class="panel-title">Песочница Speakeasy</h2><div id="sandbox-content"></div></section>
+    <section id="history-panel" hidden>
+      <h2 class="panel-title">История на общем сервере</h2>
+      <div id="history-content" aria-live="polite"></div>
+    </section>
     <footer id="exports" hidden><span>Скачать отчёт</span><a id="json-export" download><svg class="icon"><use href="#i-download"/></svg>JSON</a><a id="txt-export" download><svg class="icon"><use href="#i-download"/></svg>TXT с ASM</a></footer>
     <div class="workspace-footer"><span>decomp[ai]</span><span>Статический анализ без запуска файла.</span></div>
   </main>

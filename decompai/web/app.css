@@ -371,3 +371,13 @@ button:disabled { cursor: not-allowed; }
   .bar-inner { gap: 8px; }
   #connection-open { padding: 7px; font-size: 12px; }
 }
+
+body:not([data-remote]) #history-tab { display:none }
+.tabs { overflow-x:auto }
+body[data-remote] .tab { white-space:nowrap; padding-inline:12px }
+#history-content { overflow-wrap:anywhere; line-height:1.55; font-size:14px }
+#history-content p { margin:6px 0; color:var(--muted) }
+#history-content h3 { margin:24px 0 8px; font-size:17px }
+#history-content article { border-top:1px solid var(--edge); padding:16px 0 }
+#history-content button { margin-top:10px }
+#history-content .current { color:var(--blue) }

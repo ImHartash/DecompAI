@@ -5,6 +5,7 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     environment:
+      DECOMPAI_RULESET: ${DECOMPAI_RULESET:-1}
       DECOMPAI_DB_CONFIG: /data/database.json
       DECOMPAI_CACHE_VERSION: ${DECOMPAI_CACHE_VERSION:-1}
     volumes:
@@ -15,7 +16,8 @@ services:
     cap_drop: [ALL]
     security_opt: ["no-new-privileges:true"]
     pids_limit: 96
-    mem_limit: 2g
+    mem_limit: 1280m
+    cpus: 1.0
     healthcheck:
       test: ["CMD", "python", "-c", "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8787/health', timeout=3)"]
       interval: 10s

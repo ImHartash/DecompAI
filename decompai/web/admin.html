@@ -4,7 +4,14 @@
     <p>Один ключ на человека. Все пользователи видят общие отчёты по SHA-256.</p>
     <form id="issue" class="card">
       <label for="name">Имя пользователя или устройства</label>
-      <div class="row"><input id="name" maxlength="64" required placeholder="Например, Анна · ноутбук"><button class="primary">+ Создать ключ</button></div>
+      <div class="row"><input id="name" maxlength="64" required placeholder="Например, Анна · ноутбук">
+        <select id="role" aria-label="Роль нового ключа">
+          <option value="viewer">Viewer · чтение</option>
+          <option value="analyst">Analyst · загрузка</option>
+          <option value="trusted">Trusted · реанализ и дополнения</option>
+        </select>
+        <button class="primary">+ Создать ключ</button></div>
+      <p>Analyst может отправлять новые файлы. Trusted также обновляет отчёты и публикует сводки. Legacy сохраняет прежние права без публикации сводок.</p>
     </form>
     <div id="issued" class="card" hidden>
       <h2 id="issued-title"></h2>
@@ -13,4 +20,7 @@
     </div>
     <div class="row"><h2>Пользователи <span id="count"></span></h2><button id="reload">Обновить</button></div>
     <div id="users"></div>
+    <section class="card"><h2>Сервер</h2><p id="totals"></p><p id="activity"></p>
+      <details><summary>Последние операции с момента запуска</summary><div id="events"></div></details>
+    </section>
   </section>

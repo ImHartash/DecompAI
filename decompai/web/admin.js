@@ -33,7 +33,7 @@ function logout() {
 
 async function run(action) {
   el("error").textContent = "";
-  const buttons = document.querySelectorAll("button");
+  const buttons = document.querySelectorAll("button, #role, .user select");
   buttons.forEach(b => b.disabled = true);
   try { await action(); }
   catch (err) {
@@ -50,7 +50,16 @@ function node(tag, value) {
 
 async function refresh() {
   const items = await api("GET");
+  const stats = await api("GET", "/stats");
   if (!adminKey) return;
+  const counts = stats.counts;
+  el("totals").textContent = "Отчётов " + stats.files + " · В архиве " + stats.archived +
+    " · Дополнений " + stats.additions + " · Правила " + stats.ruleset +
+    " · Конфигурация базы " + (stats.db_configured ? "найдена" : "отсутствует");
+  el("activity").textContent = "С запуска · HIT " + (counts.HIT || 0) + " · MISS " + (counts.MISS || 0) +
+    " · BYPASS " + (counts.BYPASS || 0) + " · До 10 запросов записи в минуту на ключ";
+  el("events").replaceChildren(...stats.events.map(event => node("p",
+    new Date(event.at * 1000).toLocaleString() + " · #" + event.key + " · " + event.action)));
   el("users").replaceChildren();
   el("count").textContent = "· активно " + items.filter(item => !item.revoked).length;
   if (!items.length) el("users").append(node("p", "Ключей пока нет. Создайте первый ключ выше."));
@@ -59,8 +68,31 @@ async function refresh() {
     row.className = "row user" + (item.revoked ? " revoked" : "");
     const info = document.createElement("div");
     info.append(node("strong", item.name), node("p", "#" + item.id + " · " + item.created + " UTC"));
+    const seen = stats.last_seen[item.id];
+    if (seen) info.append(node("p", "Последний запрос · " + new Date(seen * 1000).toLocaleString()));
     row.append(info, node("span", item.revoked ? "Отозван" : "Активен"));
     if (!item.revoked) {
+      const role = el("role").cloneNode(true);
+      role.removeAttribute("id");
+      role.disabled = false;
+      role.setAttribute("aria-label", "Роль для " + item.name);
+      if (item.role === "legacy") {
+        const legacy = new Option("Legacy · прежние права", "legacy");
+        legacy.disabled = true;
+        role.add(legacy);
+      }
+      role.value = item.role;
+      role.onchange = () => {
+        const next = role.value;
+        role.value = item.role;
+        if (confirm("Изменить роль ключа #" + item.id + " с " + item.role + " на " + next + "?")) {
+          run(async () => {
+            await api("PATCH", "/" + item.id, {role: next});
+            await refresh();
+          });
+        }
+      };
+      row.append(role);
       const button = node("button", "Отозвать");
       button.onclick = () => {
         if (confirm("Отозвать ключ «" + item.name + "» (#" + item.id + ")? Восстановить его нельзя.")) {
@@ -107,9 +139,10 @@ function bindPanel() {
     const name = el("name").value.trim();
     if (!name) return el("name").focus();
     run(async () => {
-      const key = await api("POST", "", {name});
+      const key = await api("POST", "", {name, role: el("role").value});
       if (!adminKey) return;
-      el("issued-title").textContent = "Ключ для «" + key.name + "»";
+      el("issued-title").textContent = "Ключ для «" + key.name + "» · " + key.role;
+      el("role").value = "viewer";
       el("token").value = key.token;
       el("issued").dataset.id = key.id;
       el("name").value = "";

@@ -174,6 +174,8 @@ class SharedTests(unittest.TestCase):
         post = routes["/v1/reports/{sha256}"]["post"]
         self.assertIn("application/octet-stream", post["requestBody"]["content"])
         self.assertIn({"HTTPBearer": []}, post["security"])
+        supplements = routes["/v1/reports/{sha256}/supplements"]["post"]
+        self.assertIn("application/json", supplements["requestBody"]["content"])
         with urlopen(base + "/health") as response:
             self.assertTrue(json.load(response)["ok"])
 
@@ -196,12 +198,147 @@ class SharedTests(unittest.TestCase):
         finally:
             client.close()
 
+    def test_roles_preflight_and_limits(self):
+        admin = (self.root / "cache" / "admin-token").read_text().strip()
+        self.assertEqual(self.api("POST", "/v1/keys", admin, {"name": "x", "role": "legacy"})[0], 422)
+        viewer = self.api("POST", "/v1/keys", admin, {"name": "Reader"})[1]
+        token = viewer["token"]
+        os.environ["DECOMPAI_API_TOKEN"] = token
+        self.assertEqual(self.api("GET", "/v1/me", token)[1]["permissions"], ["read"])
+        self.assertEqual(self.api("GET", "/v1/keys/stats", token)[0], 401)
+        with patch("decompai.remote.request", wraps=remote.request) as calls:
+            with self.assertRaisesRegex(ValueError, "Файл не отправлен"):
+                remote.scan(self.sample, self.root, "sample.exe")
+            calls.assert_called_once_with("GET", self.digest, profile=connection.load())
+        with self.assertRaisesRegex(ValueError, "403"):
+            remote.request("POST", self.digest, self.sample.read_bytes())
+        path = "/v1/keys/" + str(viewer["id"])
+        self.assertEqual(self.api("PATCH", path, token, {"role": "trusted"})[0], 401)
+        self.assertEqual(self.api("PATCH", path, admin, {"role": "analyst"})[0], 204)
+        with self.assertRaisesRegex(ValueError, "403"):
+            remote.request("POST", self.digest, self.sample.read_bytes(), True)
+        with self.assertRaisesRegex(ValueError, "реанализ"):
+            remote.scan(self.sample, self.root, "sample.exe", True)
+        for _ in range(10):
+            with self.assertRaisesRegex(ValueError, "400"):
+                remote.request("POST", self.digest, b"wrong")
+        with self.assertRaisesRegex(ValueError, "429"):
+            remote.request("POST", self.digest, b"wrong")
+        self.assertIsNone(remote.request("GET", self.digest))
+        self.assertEqual(self.api("DELETE", path, admin)[0], 204)
+        self.assertEqual(self.api("PATCH", path, admin, {"role": "trusted"})[0], 404)
+
+    def test_existing_registry_migration(self):
+        import sqlite3
+        from contextlib import closing
+        from decompai.api_keys import KeyRegistry, fingerprint
+        root = self.root / "old"
+        root.mkdir()
+        with closing(sqlite3.connect(root / "keys.sqlite3")) as db, db:
+            db.execute("CREATE TABLE api_keys(id INTEGER PRIMARY KEY, name TEXT, digest BLOB UNIQUE, "
+                       "created TEXT, revoked TEXT)")
+            db.execute("INSERT INTO api_keys VALUES(1,'old',?,'then',NULL)", (fingerprint("token"),))
+            db.execute("INSERT INTO api_keys VALUES(2,'gone',?,'then','now')", (fingerprint("gone"),))
+        for _ in range(2):
+            keys = KeyRegistry(root, "gone")
+            with closing(sqlite3.connect(keys.path)) as db:
+                self.assertEqual(db.execute("SELECT id,role,revoked FROM api_keys ORDER BY id").fetchall(),
+                                 [(1, "legacy", None), (2, "legacy", "now")])
+
+    def test_history_retention_and_downgrade(self):
+        import json
+        import sqlite3
+        from contextlib import closing
+        from decompai import report_history
+        admin = (self.root / "cache" / "admin-token").read_text().strip()
+        path = "/v1/reports/" + self.digest
+        cache = Reports(self.root / "cache")
+        original = dict(run_id="0"*32, stages={"static": "completed"}, sha256=self.digest)
+        with closing(sqlite3.connect(cache.path)) as db, db:
+            db.execute("INSERT INTO reports VALUES(?,?)", (self.digest, json.dumps(original).encode()))
+        history = self.api("GET", path + "/history", "secret")[1]
+        self.assertTrue(history["outdated"])
+        self.assertEqual(history["role"], "legacy")
+        with closing(sqlite3.connect(cache.path)) as db, db:
+            for n in range(1, 8):
+                item = dict(original, run_id=str(n)*32)
+                self.assertTrue(report_history.save(db, self.digest, item, json.dumps(item).encode(),
+                                                    1, cache.ruleset))
+                db.commit()
+                if n == 1:
+                    self.assertEqual(self.api("GET", path + "/versions/" + "0"*32, "secret")[1], original)
+        history = self.api("GET", path + "/history", "secret")[1]
+        self.assertFalse(history["outdated"])
+        self.assertEqual([r["run_id"] for r in history["revisions"]], [str(i)*32 for i in range(7, 1, -1)])
+        self.assertEqual(self.api("GET", path + "/versions/" + "1"*32, "secret")[0], 404)
+        self.assertEqual(self.api("GET", path + "/versions/" + "2"*32, "secret")[1]["run_id"], "2"*32)
+        before = cache.get(self.digest)
+        with patch("decompai.server.analyze", return_value=(dict(original, stages={"static": "partial"}), None)):
+            result = remote.request("POST", self.digest, self.sample.read_bytes(), True)
+        self.assertEqual(result["server_cache"], "BYPASS")
+        self.assertEqual(cache.get(self.digest), before)
+        self.assertEqual(self.api("GET", "/v1/keys/stats", admin)[1]["archived"], 5)
+
+    def test_trusted_supplements_are_separate_and_versioned(self):
+        admin = (self.root / "cache" / "admin-token").read_text().strip()
+        key = self.api("POST", "/v1/keys", admin, {"name": "Tester", "role": "trusted"})[1]
+        original = remote.request("POST", self.digest, self.sample.read_bytes())
+        profile = connection.Connection(os.environ["DECOMPAI_API_URL"], key["token"])
+        path = "/v1/reports/" + self.digest + "/supplements"
+        report = dict(sha256=self.digest, stages=dict(ghidra="completed", sandbox="partial",
+                      external_yara="completed", database_hash="failed"),
+                      ghidra=dict(export_complete=True, functions=[{"name": "private"}]),
+                      findings=[dict(rule="Demo", rule_file="/private/path")])
+        history = remote.history(profile, report)
+        self.assertEqual(history["key_id"], key["id"])
+        self.assertEqual([s["stage"] for s in history["preview"]], ["external_yara", "ghidra"])
+        self.assertNotIn("private", str(history))
+        body = dict(run_id=original["run_id"], stages=history["preview"])
+        self.assertEqual(self.api("POST", path, "secret", body)[0], 403)
+        self.assertEqual(self.api("POST", path, key["token"], dict(body, raw="x"))[0], 422)
+        with self.assertRaises(ValueError):
+            remote.history(profile, report, confirmation="bad")
+        for saved in (2, 0):
+            self.assertEqual(remote.history(profile, report, confirmation=history["confirmation"])["saved"], saved)
+        shared = remote.history(connection.load(), report)
+        self.assertFalse(shared["preview"])
+        self.assertEqual(len(shared["additions"]), 2)
+        self.assertEqual(shared["additions"][0]["author"], key["id"])
+        self.assertEqual(remote.request("GET", self.digest), dict(original, server_cache="HIT"))
+        remote.request("POST", self.digest, self.sample.read_bytes(), True)
+        self.assertEqual(self.api("POST", path, key["token"], body)[0], 409)
+        with self.assertRaisesRegex(ValueError, "Сводка"):
+            remote.history(profile, report, confirmation=history["confirmation"])
+        self.assertEqual(len(remote.history(profile, report)["revisions"]), 2)
+
+    def test_supplements_never_overwrite_completed_checks(self):
+        import json
+        import sqlite3
+        from contextlib import closing
+        cache = Reports(self.root / "cache")
+        original = dict(run_id="a"*32, stages={"database_hash": "completed"}, sha256=self.digest)
+        with closing(sqlite3.connect(cache.path)) as db, db:
+            db.execute("INSERT INTO reports VALUES(?,?)", (self.digest, json.dumps(original).encode()))
+        admin = (self.root / "cache" / "admin-token").read_text().strip()
+        key = self.api("POST", "/v1/keys", admin, {"name": "Tester", "role": "trusted"})[1]
+        path = "/v1/reports/" + self.digest
+        stage = dict(stage="ghidra", count=10, version="1")
+        body = dict(run_id=original["run_id"], stages=[stage, dict(stage, stage="database_hash", count=0)])
+        self.assertEqual(self.api("POST", path + "/supplements", key["token"], body)[0], 409)
+        self.assertFalse(self.api("GET", path + "/history", "secret")[1]["additions"])
+        for n in range(6):
+            body["stages"] = [dict(stage, count=n)]
+            self.assertEqual(self.api("POST", path + "/supplements", key["token"], body)[0], 200)
+        items = self.api("GET", path + "/history", "secret")[1]["additions"]
+        self.assertEqual([item["count"] for item in items], [5, 4, 3, 2, 1])
+        self.assertEqual(json.loads(cache.get(self.digest)), original)
+
     def test_personal_keys(self):
         admin = (self.root / "cache" / "admin-token").read_text().strip()
         self.assertEqual(self.api("GET", "/v1/me", admin)[0], 401)
         self.assertEqual(self.api("GET", "/v1/keys", "secret")[0], 401)
         self.assertEqual(self.api("POST", "/v1/keys", admin, {"name": "  "})[0], 422)
-        status, alice = self.api("POST", "/v1/keys", admin, {"name": "Alice"})
+        status, alice = self.api("POST", "/v1/keys", admin, {"name": "Alice", "role": "analyst"})
         self.assertEqual(status, 201)
         status, bob = self.api("POST", "/v1/keys", admin, {"name": "Bob"})
         self.assertEqual(status, 201)
@@ -211,7 +348,7 @@ class SharedTests(unittest.TestCase):
         status, rows = self.api("GET", "/v1/keys", admin)
         self.assertEqual(status, 200)
         for row in rows:
-            self.assertEqual(set(row), {"id", "name", "created", "revoked"})
+            self.assertEqual(set(row), {"id", "name", "created", "revoked", "role"})
         os.environ["DECOMPAI_API_TOKEN"] = alice["token"]
         first, _ = remote.scan(self.sample, self.root, "one.exe")
         os.environ["DECOMPAI_API_TOKEN"] = bob["token"]

@@ -26,8 +26,10 @@ ASSETS = {
     "/app.css": ("app.css", "text/css"),
     "/call-graph.js": ("call-graph.js", "text/javascript"),
     "/connection.js": ("connection.js", "text/javascript"),
+    "/history.js": ("history.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
 }
+HISTORY = re.compile(r"/api/history/([a-f0-9]{32})(?:/([a-f0-9]{32}))?")
 DOWNLOAD = re.compile(r"/reports/([a-f0-9]{32})/(report\.json|findings\.txt)")
 SANDBOX_ASSET = re.compile(
     r"/sandbox/([a-f0-9]{32})/(sandbox\.json|events\.jsonl|summary\.txt|trace\.json"
@@ -117,6 +119,8 @@ class Handler(BaseHTTPRequestHandler):
                 data = data.replace(b"<body", b'<body data-connection="' + version.encode() + b'"', 1)
                 data = data.replace(b"{{mode}}", mode.encode()).replace(b"{{upload_notice}}", notice.encode())
             self.reply(200, data, mime)
+        elif match := HISTORY.fullmatch(path):
+            self.history(*match.groups())
         elif path == "/api/connection":
             self.connection_status()
         elif path == "/api/engine":
@@ -145,6 +149,20 @@ class Handler(BaseHTTPRequestHandler):
                 self.reply(200, body, sandbox_mime(name))
                 return
             self.error(404, "Страница не найдена.")
+
+    def history(self, run_id, version, confirmation=None):
+        profile = self.server.profile
+        if not profile or self.headers.get("X-Connection-Version") != self.server.connection_version:
+            return self.error(409, "Проверьте подключение и обновите страницу.")
+        try:
+            snapshot = self.server.reports.snapshot(run_id)
+            value = remote.history(profile, snapshot, version=version, confirmation=confirmation)
+            self.reply(200, json.dumps(value, ensure_ascii=False).encode(),
+                       download=version + ".json" if version else None)
+        except ValueError as exc:
+            self.error(400, str(exc))
+        except (KeyError, IndexError, TypeError, OSError, ArtifactStorageError):
+            self.error(400, "Не удалось прочитать отчёт или историю.")
 
     def connection_status(self):
         profile = self.server.profile
@@ -194,6 +212,11 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local_request():
             return
+        match = HISTORY.fullmatch(self.path)
+        if match and not match[2]:
+            if self.headers.get("Origin") != "http://" + self.headers["Host"]:
+                return self.error(403, "Требуется подтверждение в локальном интерфейсе.")
+            return self.history(*match.groups(), confirmation=self.headers.get("X-Confirm-Summary", ""))
         if self.path == "/api/connection":
             return self.configure()
         if self.path not in ("/api/analyze", "/api/decompile"):
