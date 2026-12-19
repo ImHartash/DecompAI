@@ -1,0 +1,118 @@
+"use strict";
+const el = id => document.getElementById(id);
+let adminKey = "";
+
+async function api(method, suffix = "", data) {
+  const response = await fetch("/v1/keys" + suffix, {
+    method, redirect: "error", cache: "no-store",
+    headers: {Authorization: "Bearer " + adminKey, "Content-Type": "application/json"},
+    body: data ? JSON.stringify(data) : undefined
+  });
+  if (response.status === 401) {
+    logout();
+    throw new Error("Проверьте ключ администратора.");
+  }
+  if (!response.ok) throw new Error("Запрос отклонён (HTTP " + response.status + "). Обновите список.");
+  if (response.status !== 204) return response.json();
+}
+
+function clearToken() {
+  el("token").value = "";
+  el("issued").hidden = true;
+  el("issue").hidden = false;
+  el("copy").textContent = "Скопировать";
+}
+
+function logout() {
+  adminKey = "";
+  clearToken();
+  el("users").replaceChildren();
+  el("name").value = el("secret").value = el("error").textContent = "";
+  el("login").hidden = false;
+  el("panel").hidden = el("logout").hidden = true;
+}
+
+async function run(action) {
+  el("error").textContent = "";
+  const buttons = document.querySelectorAll("button");
+  buttons.forEach(b => b.disabled = true);
+  try { await action(); }
+  catch (err) {
+    if (!el("login").hidden) adminKey = "";
+    el("error").textContent = err instanceof TypeError ? "Сервер недоступен. Проверьте соединение." : err.message;
+  } finally { buttons.forEach(b => b.disabled = false); }
+}
+
+function node(tag, value) {
+  const item = document.createElement(tag);
+  item.textContent = value;
+  return item;
+}
+
+async function refresh() {
+  const items = await api("GET");
+  if (!adminKey) return;
+  el("users").replaceChildren();
+  el("count").textContent = "· активно " + items.filter(item => !item.revoked).length;
+  if (!items.length) el("users").append(node("p", "Ключей пока нет. Создайте первый ключ выше."));
+  for (const item of items) {
+    const row = document.createElement("div");
+    row.className = "row user" + (item.revoked ? " revoked" : "");
+    const info = document.createElement("div");
+    info.append(node("strong", item.name), node("p", "#" + item.id + " · " + item.created + " UTC"));
+    row.append(info, node("span", item.revoked ? "Отозван" : "Активен"));
+    if (!item.revoked) {
+      const button = node("button", "Отозвать");
+      button.onclick = () => {
+        if (confirm("Отозвать ключ «" + item.name + "» (#" + item.id + ")? Восстановить его нельзя.")) {
+          run(async () => {
+            await api("DELETE", "/" + item.id);
+            if (el("issued").dataset.id === String(item.id)) clearToken();
+            await refresh();
+          });
+        }
+      };
+      row.append(button);
+    }
+    el("users").append(row);
+  }
+  el("login").hidden = true;
+  el("panel").hidden = el("logout").hidden = false;
+}
+
+el("signin").onsubmit = event => {
+  event.preventDefault();
+  if (!window.isSecureContext) {
+    el("error").textContent = "Используйте HTTPS или локальный SSH-туннель.";
+    return;
+  }
+  adminKey = el("secret").value.trim();
+  el("secret").value = "";
+  run(refresh);
+};
+el("issue").onsubmit = event => {
+  event.preventDefault();
+  const name = el("name").value.trim();
+  if (!name) return el("name").focus();
+  run(async () => {
+    const key = await api("POST", "", {name});
+    if (!adminKey) return;
+    el("issued-title").textContent = "Ключ для «" + key.name + "»";
+    el("token").value = key.token;
+    el("issued").dataset.id = key.id;
+    el("name").value = "";
+    el("issued").hidden = false;
+    el("issue").hidden = true;
+    await refresh();
+  });
+};
+el("copy").onclick = async () => {
+  try {
+    await navigator.clipboard.writeText(el("token").value);
+    el("copy").textContent = "Скопировано";
+  } catch { el("token").select(); }
+};
+el("close").onclick = clearToken;
+el("logout").onclick = logout;
+el("reload").onclick = () => run(refresh);
+window.addEventListener("pagehide", logout);

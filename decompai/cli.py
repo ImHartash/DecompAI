@@ -6,7 +6,7 @@ from pathlib import Path
 
 import psycopg
 
-from . import database, remote
+from . import connection, database, remote
 from .pipeline import analyze
 from .reporting import describe, safe
 from .static_analysis.supervisor import MAX_BYTES
@@ -74,12 +74,13 @@ def main():
         from .ui import serve
         try:
             serve(args.port, args.out, not args.no_browser, reuse_ghidra_project=args.reuse_ghidra_project)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             parser.exit(2, "Не удалось запустить интерфейс: " + safe(exc) + "\n")
         return 0
     try:
-        if remote.enabled() and not (args.deep or args.trace or args.static_only or args.retry_static):
-            report, directory = remote.scan(args.file, args.out, args.file.name)
+        profile = None if args.deep or args.trace or args.static_only or args.retry_static else connection.load()
+        if profile:
+            report, directory = remote.scan(args.file, args.out, args.file.name, profile=profile)
         else:
             report, directory = analyze(args.file, args.out, args.static_only, args.trace, deep=args.deep,
                                         retry_static=args.retry_static)

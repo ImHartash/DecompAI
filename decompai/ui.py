@@ -2,6 +2,7 @@
 import hashlib
 import json
 import re
+import secrets
 import tempfile
 import threading
 import webbrowser
@@ -9,7 +10,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
 from urllib.parse import unquote, urlsplit
 
-from . import remote
+from . import connection, remote
 from .errors import ArtifactStorageError
 from .pipeline import analyze
 from .report_store import ReportStore
@@ -24,6 +25,7 @@ ASSETS = {
     "/": ("index.html", "text/html"),
     "/app.css": ("app.css", "text/css"),
     "/call-graph.js": ("call-graph.js", "text/javascript"),
+    "/connection.js": ("connection.js", "text/javascript"),
     "/app.js": ("app.js", "text/javascript"),
 }
 DOWNLOAD = re.compile(r"/reports/([a-f0-9]{32})/(report\.json|findings\.txt)")
@@ -43,6 +45,8 @@ def sandbox_mime(name):
 
 class LocalServer(ThreadingHTTPServer):
     def __init__(self, port, out, *, reuse_ghidra_project=False):
+        self.profile = connection.load()
+        self.connection_version = secrets.token_hex(12)
         self.ghidra_session = ProjectSession() if reuse_ghidra_project else None
         super().__init__(("127.0.0.1", port), Handler)
         self.out = out.resolve()
@@ -101,14 +105,18 @@ class Handler(BaseHTTPRequestHandler):
             file, mime = ASSETS[path]
             data = (WEB / file).read_bytes()
             if file == "index.html":
+                version = self.server.connection_version
                 mode = "Локальный режим"
                 notice = "Быстрый анализ выполняется на этом компьютере. Общий сервер не настроен."
-                if remote.enabled():
+                if self.server.profile is not None:
                     mode = "Общий сервер"
                     notice = "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер."
                     data = data.replace(b'<body>', b'<body data-remote="1">')
+                data = data.replace(b"<body", b'<body data-connection="' + version.encode() + b'"', 1)
                 data = data.replace(b"{{mode}}", mode.encode()).replace(b"{{upload_notice}}", notice.encode())
             self.reply(200, data, mime)
+        elif path == "/api/connection":
+            self.connection_status()
         elif path == "/api/engine":
             self.reply(200, json.dumps(availability(), ensure_ascii=False).encode())
         elif path == "/api/sandbox":
@@ -136,9 +144,56 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.error(404, "Страница не найдена.")
 
+    def connection_status(self):
+        profile = self.server.profile
+        external = bool(profile and profile.environment)
+        return self.reply(200, json.dumps({
+            "connected": bool(profile),
+            "environment": external,
+            "url": profile.url if profile and not external else connection.DEFAULT_API_URL,
+            "name": profile.name if profile else "",
+        }).encode())
+
+    def configure(self):
+        if (self.headers.get("Origin") != "http://" + self.headers["Host"]
+                or self.headers.get("Content-Type") != "application/json"):
+            return self.error(403, "Откройте настройки в локальном интерфейсе.")
+        if self.server.profile and self.server.profile.environment:
+            return self.error(409, "Настройки заданы через переменные окружения.")
+        if not self.server.analysis_slot.acquire(blocking=False):
+            return self.error(409, "Дождитесь завершения анализа.")
+        try:
+            length = int(self.headers.get("Content-Length", "0"))
+            if not 0 < length <= 4096 or self.headers.get("Transfer-Encoding"):
+                return self.error(400, "Недопустимый размер запроса.")
+            data = json.loads(self.rfile.read(length))
+            if not isinstance(data, dict):
+                return self.error(400, "Проверьте параметры подключения.")
+            if data == {"disconnect": True}:
+                connection.profile_path().unlink(missing_ok=True)
+                self.server.profile = None
+            elif all(isinstance(data.get(key), str) for key in ("url", "token")):
+                profile = remote.verify(data["url"].strip().rstrip("/"), data["token"].strip())
+                connection.save(profile)
+                self.server.profile = profile
+            else:
+                return self.error(400, "Укажите адрес и ключ.")
+            self.server.connection_version = secrets.token_hex(12)
+        except (json.JSONDecodeError, UnicodeError):
+            return self.error(400, "Проверьте адрес сервера и формат ключа.")
+        except ValueError as exc:
+            return self.error(400, str(exc))
+        except OSError:
+            return self.error(500, "Не удалось изменить настройки в профиле пользователя.")
+        finally:
+            self.server.analysis_slot.release()
+        self.connection_status()
+
     def do_POST(self):
         if not self.local_request():
             return
+        if self.path == "/api/connection":
+            return self.configure()
         if self.path not in ("/api/analyze", "/api/decompile"):
             return self.error(404, "Неизвестная операция.")
         if self.headers.get("Content-Type") != "application/octet-stream":
@@ -172,6 +227,10 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(409, "Идёт другой анализ. Повторите загрузку после его завершения.")
         report_created_at = None
         try:
+            # A different tab may have enabled uploads after this page was loaded.
+            version = self.headers.get("X-Connection-Version")
+            if version is not None and version != self.server.connection_version:
+                return self.error(409, "Настройки подключения изменились. Обновите страницу.")
             if function_request:
                 try:
                     original, rva = load_request(self.server.out, self.headers.get("X-Report-Id", ""),
@@ -194,7 +253,7 @@ class Handler(BaseHTTPRequestHandler):
                             digest.update(block)
                         remaining -= len(block)
                 saved = None
-                shared = remote.enabled() and mode == "quick" and not function_request
+                shared = self.server.profile is not None and mode == "quick" and not function_request
                 if digest is not None and not shared:
                     saved = self.server.reports.find_upload(digest.hexdigest(), filename, size,
                                                             deep=mode == "deep", sandbox=sandbox == "1")
@@ -202,7 +261,8 @@ class Handler(BaseHTTPRequestHandler):
                     report = decompile(path, original, rva, Path(tmp), self.server.out,
                                        ghidra_session=self.server.ghidra_session)
                 elif shared:
-                    report, _ = remote.scan(path, self.server.out, filename, force == "1")
+                    report, _ = remote.scan(path, self.server.out, filename, force == "1",
+                                            profile=self.server.profile)
                 elif saved is not None:
                     report, report_created_at = saved
                 else:

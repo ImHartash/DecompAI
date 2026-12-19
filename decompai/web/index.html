@@ -9,6 +9,7 @@
   <link rel="stylesheet" href="/app.css">
   <script defer src="/call-graph.js"></script>
   <script defer src="/app.js"></script>
+  <script defer src="/connection.js"></script>
 </head>
 <body>
   <svg class="sprite" xmlns="http://www.w3.org/2000/svg" aria-hidden="true">
@@ -26,9 +27,26 @@
   <header class="topbar">
     <div class="bar-inner">
       <div class="brand"><svg class="brand-mark" viewBox="0 0 32 32" aria-hidden="true"><path d="M2 3h15l13 13-13 13H2v-8h12l5-5-5-5H2z"/></svg>decomp<span>[ai]</span></div>
-      <a class="header-link" href="#report">Отчёт</a><a class="header-link" href="#stages">Этапы проверки</a><span class="local"><i></i>{{mode}}</span>
+      <a class="header-link" href="#report">Отчёт</a><a class="header-link" href="#stages">Этапы проверки</a><span class="local"><i></i>{{mode}}</span><button id="connection-open" type="button">Подключение</button>
     </div>
   </header>
+  <dialog id="connection-dialog" aria-labelledby="connection-title">
+    <div class="connection-head">
+      <h2 id="connection-title">Подключение</h2>
+      <button id="connection-close" type="button" aria-label="Закрыть">×</button>
+    </div>
+    <p id="connection-state"></p>
+    <form id="connection-form">
+      <label for="connection-url">Адрес сервера</label>
+      <input id="connection-url" type="url" required maxlength="1024" spellcheck="false">
+      <label for="connection-key">Персональный ключ</label>
+      <input id="connection-key" type="password" required autocomplete="off" maxlength="256" placeholder="dai_…">
+      <p>Проверьте адрес перед сохранением. При быстрой проверке сервер получит SHA-256 и, если отчёта ещё нет, сам файл. Отчёт доступен всем пользователям этого сервера.</p>
+      <button class="primary" id="connection-save">Проверить и сохранить</button>
+    </form>
+    <button id="connection-forget" type="button" hidden>Удалить ключ с компьютера</button>
+    <p role="alert" id="connection-error"></p>
+  </dialog>
   <main class="workspace">
     <section class="heading" aria-labelledby="page-title">
       <div class="hero-copy"><p class="hero-intro">Статический анализ / Windows PE</p>

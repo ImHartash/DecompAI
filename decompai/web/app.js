@@ -851,7 +851,7 @@ function analysisSource(result, shared, pending, deep) {
   }
   if (!result) return shared
     ? "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер."
-    : "Локальный режим. Для общего анализа задайте DECOMPAI_API_TOKEN и перезапустите клиент.";
+    : "Локальный режим. Нажмите «Подключение», чтобы использовать общий сервер.";
   if (!result.server_run_id) return "Источник отчёта — этот компьютер.";
   if (result.server_cache === "HIT") return "Общий сервер · готовый отчёт из кэша (HIT).";
   if (result.server_cache === "MISS") return "Общий сервер · выполнен новый анализ (MISS).";
@@ -933,6 +933,7 @@ async function analyzeFiles(files, mode = "quick", force = false) {
   try {
     const response = await fetch("/api/analyze", {method: "POST", headers: {
       "Content-Type": "application/octet-stream", "X-File-Name": encodeURIComponent(file.name),
+      "X-Connection-Version": document.body?.dataset?.connection || "",
       "X-Analysis-Mode": mode, "X-Sandbox": useSandbox ? "1" : "0",
       "X-Force-Reanalysis": force ? "1" : "0",
     }, body: file});

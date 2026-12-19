@@ -10,7 +10,7 @@ from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 from unittest.mock import patch
 
-from decompai import remote
+from decompai import connection, remote
 
 HAS_SERVER = all(importlib.util.find_spec(name) for name in ("fastapi", "uvicorn"))
 if HAS_SERVER:
@@ -24,6 +24,9 @@ class SharedTests(unittest.TestCase):
         tmp = tempfile.TemporaryDirectory()
         self.addCleanup(tmp.cleanup)
         self.root = Path(tmp.name)
+        settings = patch("decompai.connection.profile_path", return_value=self.root / "private" / "connection")
+        settings.start()
+        self.addCleanup(settings.stop)
         sock = socket.socket()
         sock.bind(("127.0.0.1", 0))
         port = sock.getsockname()[1]
@@ -50,7 +53,7 @@ class SharedTests(unittest.TestCase):
         first, _ = remote.scan(self.sample, self.root, "one.exe")
         with patch("decompai.remote.request", wraps=remote.request) as calls:
             second, folder = remote.scan(self.sample, self.root, "two.exe")
-            calls.assert_called_once_with("GET", self.digest)
+            calls.assert_called_once_with("GET", self.digest, profile=connection.load())
         self.assertEqual(first["server_cache"], "MISS")
         self.assertEqual(second["server_cache"], "HIT")
         self.assertEqual(first["server_run_id"], second["server_run_id"])
@@ -120,7 +123,7 @@ class SharedTests(unittest.TestCase):
             self.assertEqual(first["server_cache"], "MISS")
             with patch("decompai.remote.request", wraps=remote.request) as calls:
                 status, second = submit("bob")
-                calls.assert_called_once_with("GET", self.digest)
+                calls.assert_called_once_with("GET", self.digest, profile=connection.load())
             self.assertEqual(status, 200)
             self.assertEqual(second["server_cache"], "HIT")
             self.assertEqual(first["server_run_id"], second["server_run_id"])
@@ -170,3 +173,101 @@ class SharedTests(unittest.TestCase):
         self.assertIn({"HTTPBearer": []}, post["security"])
         with urlopen(base + "/health") as response:
             self.assertTrue(json.load(response)["ok"])
+
+    def api(self, method, path, token, body=None, *, base=None, origin=None):
+        import json
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+        target = urlsplit(base or os.environ["DECOMPAI_API_URL"])
+        client = HTTPConnection(target.hostname, target.port, timeout=10)
+        headers = {"Authorization": "Bearer " + token, "Content-Type": "application/json"}
+        if origin:
+            headers["Origin"] = origin
+        try:
+            client.request(method, path, json.dumps(body) if body is not None else None, headers)
+            response = client.getresponse()
+            data = response.read()
+            if response.status in (200, 201):
+                self.assertEqual(response.getheader("Cache-Control"), "no-store")
+            return response.status, json.loads(data) if data else None
+        finally:
+            client.close()
+
+    def test_personal_keys(self):
+        admin = (self.root / "cache" / "admin-token").read_text().strip()
+        self.assertEqual(self.api("GET", "/v1/me", admin)[0], 401)
+        self.assertEqual(self.api("GET", "/v1/keys", "secret")[0], 401)
+        self.assertEqual(self.api("POST", "/v1/keys", admin, {"name": "  "})[0], 422)
+        status, alice = self.api("POST", "/v1/keys", admin, {"name": "Alice"})
+        self.assertEqual(status, 201)
+        status, bob = self.api("POST", "/v1/keys", admin, {"name": "Bob"})
+        self.assertEqual(status, 201)
+        self.assertNotEqual(alice["token"], bob["token"])
+        self.assertEqual(self.api("GET", "/v1/me", bob["token"])[1]["name"], "Bob")
+        self.assertEqual(self.api("POST", "/v1/keys", bob["token"], {"name": "extra"})[0], 401)
+        status, rows = self.api("GET", "/v1/keys", admin)
+        self.assertEqual(status, 200)
+        for row in rows:
+            self.assertEqual(set(row), {"id", "name", "created", "revoked"})
+        os.environ["DECOMPAI_API_TOKEN"] = alice["token"]
+        first, _ = remote.scan(self.sample, self.root, "one.exe")
+        os.environ["DECOMPAI_API_TOKEN"] = bob["token"]
+        second, _ = remote.scan(self.sample, self.root, "two.exe")
+        self.assertEqual(first["server_run_id"], second["server_run_id"])
+        self.assertEqual(second["server_cache"], "HIT")
+        path = "/v1/keys/" + str(alice["id"])
+        self.assertEqual(self.api("DELETE", path, bob["token"])[0], 401)
+        self.assertEqual(self.api("DELETE", path, admin)[0], 204)
+        self.assertEqual(self.api("GET", "/v1/reports/" + self.digest, alice["token"])[0], 401)
+        self.assertEqual(self.api("GET", "/v1/me", bob["token"])[0], 200)
+        self.assertEqual(self.api("DELETE", "/v1/keys/1", admin)[0], 204)
+        create_app(self.root / "version2", "secret", keys_dir=self.root / "cache")
+        self.assertEqual(self.api("GET", "/v1/me", "secret")[0], 401)
+        self.assertEqual(self.api("GET", "/v1/me", alice["token"])[0], 401)
+        self.assertEqual(self.api("GET", "/v1/me", bob["token"])[0], 200)
+
+    def test_client_connection(self):
+        from decompai.ui import LocalServer
+        url = os.environ.pop("DECOMPAI_API_URL")
+        token = os.environ.pop("DECOMPAI_API_TOKEN")
+        # DPAPI is unavailable in headless Windows sandboxes. Exercise the file
+        # lifecycle with a reversible test double there.
+        with patch("decompai.connection._dpapi", side_effect=lambda data, **kw: data[::-1]):
+            ui = LocalServer(0, self.root / "client")
+            threading.Thread(target=ui.serve_forever, daemon=True).start()
+            self.addCleanup(ui.server_close)
+            self.addCleanup(ui.shutdown)
+            base = "http://127.0.0.1:%d" % ui.server_port
+            def change(body, origin=base):
+                return self.api("POST", "/api/connection", "unused", body, base=base, origin=origin)
+            previous_version = ui.connection_version
+            data = {"url": url, "token": token}
+            self.assertEqual(change(data, "http://other.example")[0], 403)
+            self.assertEqual(change(data, None)[0], 403)
+            self.assertIsNone(connection.load())
+            status, state = change(data)
+            self.assertEqual(status, 200)
+            self.assertNotIn("token", state)
+            self.assertNotIn(token, str(state))
+            self.assertTrue(state["connected"])
+            self.assertNotEqual(ui.connection_version, previous_version)
+            from http.client import HTTPConnection
+            stale = HTTPConnection("127.0.0.1", ui.server_port, timeout=5)
+            self.addCleanup(stale.close)
+            stale.request("POST", "/api/analyze", self.sample.read_bytes(), {
+                "X-Connection-Version": previous_version, "Content-Type": "application/octet-stream",
+                "X-File-Name": "stale.exe"})
+            self.assertEqual(stale.getresponse().status, 409)
+            self.assertEqual(connection.load().token, token)
+            if os.name == "nt":
+                self.assertNotIn(token.encode(), connection.profile_path().read_bytes())
+            else:
+                self.assertEqual(connection.profile_path().stat().st_mode & 0o777, 0o600)
+            self.assertEqual(change({"url": url, "token": "wrong"})[0], 400)
+            self.assertEqual(connection.load().token, token)
+            with LocalServer(0, self.root / "client") as restarted:
+                self.assertEqual(restarted.profile, ui.profile)
+            with patch.dict(os.environ, DECOMPAI_API_URL="https://other.example"):
+                self.assertFalse(connection.load().token)
+            self.assertFalse(change({"disconnect": True})[1]["connected"])
+            self.assertIsNone(connection.load())

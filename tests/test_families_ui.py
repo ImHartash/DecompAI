@@ -21,7 +21,8 @@ class UploadTests(unittest.TestCase):
         env = patch.dict(os.environ, {"DECOMPAI_DB_CONFIG": ""})
         env.start()
         self.addCleanup(env.stop)
-        self.server = LocalServer(0, Path(tmp.name))
+        with patch("decompai.connection.load", return_value=None):
+            self.server = LocalServer(0, Path(tmp.name))
         thread = threading.Thread(target=self.server.serve_forever)
         thread.start()
         self.addCleanup(self.server.server_close)

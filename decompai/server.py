@@ -1,11 +1,9 @@
-﻿"""Single-process FastAPI service for shared quick analysis."""
+"""Single-process FastAPI service for shared quick analysis."""
 import asyncio
 import hashlib
-import hmac
 import json
 import os
 import re
-import secrets
 import sqlite3
 import tempfile
 from contextlib import closing
@@ -16,8 +14,8 @@ import uvicorn
 from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
-from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
+from .api_keys import KeyRegistry, register_routes
 from .pipeline import analyze
 from .static_analysis.supervisor import MAX_BYTES
 
@@ -71,23 +69,20 @@ def result(data, status):
                     headers={"X-Cache": status, "Cache-Control": "no-store"})
 
 
-def create_app(root, token):
-    if not token or not token.isascii():
-        raise ValueError("Invalid API token")
+def create_app(root, token=None, *, keys_dir=None):
+    keys = KeyRegistry(keys_dir or root, token)
     reports = Reports(root)
     analysis = asyncio.Lock()
     slots = asyncio.Semaphore(4)
     app = FastAPI(title="DecompAI", version="1.0", swagger_ui_parameters={"validatorUrl": None})
 
-    def authorize(auth: HTTPAuthorizationCredentials = Depends(HTTPBearer(auto_error=False))):
-        if not auth or not hmac.compare_digest(auth.credentials.encode(), token.encode()):
-            raise HTTPException(401, "Invalid token", headers={"WWW-Authenticate": "Bearer"})
+    register_routes(app, keys)
 
     @app.get("/health")
     async def health():
         return {"ok": True}
 
-    @app.get("/v1/reports/{sha256}", dependencies=[Depends(authorize)])
+    @app.get("/v1/reports/{sha256}", dependencies=[Depends(keys.user)])
     def lookup(sha256: Digest):
         """Return the shared report without uploading a sample."""
         data = reports.get(sha256)
@@ -95,7 +90,7 @@ def create_app(root, token):
             raise HTTPException(404, "Report not found")
         return result(data, "HIT")
 
-    @app.post("/v1/reports/{sha256}", dependencies=[Depends(authorize)],
+    @app.post("/v1/reports/{sha256}", dependencies=[Depends(keys.user)],
               openapi_extra={"requestBody": {"required": True, "content": {
                   BINARY: {"schema": {"type": "string", "format": "binary"}}}}})
     async def upload(request: Request, sha256: Digest,
@@ -129,14 +124,11 @@ def main():
     root = Path(os.getenv("DECOMPAI_DATA", "out/server"))
     root.mkdir(parents=True, exist_ok=True)
     key = root / "token"
-    if not key.exists():
-        with key.open("x", encoding="ascii") as stream:
-            stream.write(secrets.token_hex(32) + "\n")
-        key.chmod(0o600)
     version = os.getenv("DECOMPAI_CACHE_VERSION", "1")
     if not re.fullmatch("[A-Za-z0-9_-]+", version):
         raise ValueError("Invalid cache version")
-    app = create_app(root / version, key.read_text().strip())
+    legacy = key.read_text(encoding="ascii").strip() if key.exists() else None
+    app = create_app(root / version, legacy, keys_dir=root)
     uvicorn.run(app, host=os.getenv("DECOMPAI_BIND", "127.0.0.1"), port=8787,
                 access_log=False, proxy_headers=False)
 

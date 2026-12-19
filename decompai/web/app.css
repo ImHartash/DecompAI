@@ -343,3 +343,30 @@ button:disabled { cursor: not-allowed; }
   .workspace-footer { flex-direction: column; gap: 8px; }
   .stage { gap: 8px; font-size: 13px; }
 }
+
+#connection-open, #connection-close, #connection-forget {
+  background: none; color: var(--ink); border: 1px solid var(--edge);
+  padding: 8px 13px; font-size: 13px; cursor: pointer; border-radius: 6px;
+}
+#connection-open:hover, #connection-close:hover { color: var(--accent); border-color: var(--accent); }
+#connection-dialog {
+  color: var(--ink); background: var(--panel); border: 1px solid var(--edge);
+  padding: clamp(18px, 5vw, 30px); border-radius: 14px; width: min(94vw, 480px); margin: auto;
+}
+#connection-dialog::backdrop { background: #000a; }
+.connection-head { display: flex; justify-content: space-between; align-items: center; }
+#connection-close { font-size: 22px; line-height: 1; }
+#connection-dialog p { margin: 14px 0; font-size: 14px; color: var(--muted); overflow-wrap: anywhere; }
+#connection-dialog label { display: block; font-size: 14px; margin: 15px 0 6px; }
+#connection-dialog input {
+  font: inherit; background: var(--bg); color: inherit; width: 100%; padding: 11px 12px;
+  border: 1px solid var(--edge); border-radius: 6px;
+}
+#connection-save, #connection-forget { width: 100%; margin-top: 10px; padding: 12px; }
+#connection-forget, #connection-dialog #connection-error { color: var(--red); }
+#connection-error:empty { display: none; }
+@media (max-width: 760px) {
+  .bar-inner .header-link { display: none; }
+  .bar-inner { gap: 8px; }
+  #connection-open { padding: 7px; font-size: 12px; }
+}
