@@ -89,3 +89,63 @@ test('evidence distinguishes emulation, static analysis and telemetry at the sam
     assert.ok(text.includes(field), field);
   }
 });
+
+test('shared reports keep the published fifth finding and switch evidence by run', () => {
+  const context = harness();
+  const slots = new Map();
+  const slot = id => {
+    if (!slots.has(id)) {
+      const node = new Element('div');
+      node.lastElementChild = new Element('span');
+      slots.set(id, node);
+    }
+    return slots.get(id);
+  };
+  context.document.getElementById = slot;
+  function assessment(name, count) {
+    return {
+      verdict: name, reason: name, stages: {},
+      heuristic: {score: count * 10, contributions: [], coverage: {gaps: [], constraints: []}},
+      findings: Array.from({length: count}, (_, i) => ({
+        id: 'F-' + i, rule: name + i, evidence_ids: ['E-' + i],
+      })),
+      evidence: Array.from({length: count}, (_, i) => ({id: 'E-' + i, fact: name + ' proof ' + i})),
+    };
+  }
+  const quick = assessment('quick', 4);
+  const deep = assessment('deep', 5);
+  Object.assign(deep.findings[4], {rule: 'SANDBOX_EVENT', kind: 'observation'});
+  quick.shared_deep = {info: {author: 7}, report: {assessment: deep, sandbox: {status: 'completed'}}};
+  context.hit = quick;
+  vm.runInContext(`
+    report = hit;
+    showStages = showDetails = showGhidra = showSandbox = showSharing = () => {};
+    updateReport();
+  `, context);
+  assert.equal(slot('count').textContent, 5);
+  assert.equal(slot('heuristic-score').textContent, 50);
+  assert.match(textOf(slot('matches')), /Наблюдения Speakeasy · 1/);
+  assert.match(textOf(slot('quick-verdict')), /quick/);
+  assert.equal(slot('evidence-content').children.length, 5);
+  assert.match(textOf(slot('evidence-content')), /deep proof 4/);
+  assert.doesNotMatch(textOf(slot('evidence-content')), /quick proof/);
+
+  slot('assessment-quick').onclick();
+  assert.equal(slot('count').textContent, 4);
+  assert.equal(slot('heuristic-score').textContent, 40);
+  assert.equal(slot('evidence-content').children.length, 4);
+  assert.match(textOf(slot('evidence-content')), /quick proof 0/);
+  assert.doesNotMatch(textOf(slot('evidence-content')), /deep proof/);
+  slot('assessment-deep').onclick();
+  assert.equal(slot('count').textContent, 5);
+  assert.equal(quick.findings.length, 4);
+
+  // A published assessment can legitimately have fewer findings than a newer quick run.
+  quick.shared_deep.report.assessment = assessment('empty', 0);
+  context.updateReport();
+  assert.equal(slot('count').textContent, 0);
+  delete quick.shared_deep.report.assessment.evidence;
+  context.updateReport();
+  assert.equal(slot('count').textContent, 4);
+  assert.equal(slot('assessment-switch').hidden, true);
+});

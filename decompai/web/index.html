@@ -87,6 +87,11 @@
     </form>
     <p id="analysis-source" role="status">{{upload_notice}}</p>
     <p id="error" role="alert" hidden></p>
+    <div id="assessment-switch" role="group" aria-label="Находки и оценка" hidden>
+      <button id="assessment-deep" type="button" class="secondary"></button>
+      <button id="assessment-quick" type="button" class="secondary"></button>
+      <span id="quick-verdict"></span>
+    </div>
     <section id="report" class="summary" aria-label="Сводка проверки">
       <div class="gauge-card"><div id="gauge" class="gauge"><strong id="count">—</strong><span>находок</span></div></div>
       <div class="result-card">
@@ -135,7 +140,7 @@
       <h2 class="panel-title">Обмен отчётами и история</h2>
       <div id="history-content" aria-live="polite"></div>
     </section>
-    <footer id="exports" hidden><span>Скачать отчёт</span><a id="json-export" download><svg class="icon"><use href="#i-download"/></svg>JSON</a><a id="txt-export" download><svg class="icon"><use href="#i-download"/></svg>TXT с ASM</a></footer>
+    <footer id="exports" hidden><span>Скачать отчёт</span><a id="json-export" download><svg class="icon"><use href="#i-download"/></svg>JSON</a><a id="txt-export" download><svg class="icon"><use href="#i-download"/></svg><span id="txt-label">TXT с ASM</span></a></footer>
     <div class="workspace-footer"><span>decomp[ai]</span><span>Статический анализ без запуска файла.</span></div>
   </main>
   <template id="call-graph-template">

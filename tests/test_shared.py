@@ -341,7 +341,8 @@ class SharedTests(unittest.TestCase):
                        event_count=1, saved_event_count=1, filename="private.exe", artifacts={"raw": "private"})
         local = dict(sha256=self.digest, run_id="a"*32, stages=dict(ghidra="completed", sandbox="completed"),
                      ghidra=deep, sandbox=sandbox, filename="private.exe", verdict="local assessment",
-                     findings=[], evidence=[])
+                     findings=[dict(id=f"F-{n}", rule=f"RULE_{n}", evidence_ids=[f"E-{n}"]) for n in range(5)],
+                     evidence=[dict(id=f"E-{n}", fact=f"proof {n}") for n in range(5)])
         data = remote.history(trusted, local, out=out)
         self.assertNotIn("shared_deep", remote.request("GET", self.digest))
         checksum = data["deep_preview"]["checksum"]
@@ -369,6 +370,9 @@ class SharedTests(unittest.TestCase):
         self.assertNotIn("deep_preview", remote.history(reader, result, out=out))
         hit, _ = remote.scan(self.sample, out, "other.exe", profile=reader)
         self.assertEqual(hit["shared_deep"], result["shared_deep"])
+        for field in ("findings", "evidence"):
+            self.assertEqual(hit["shared_deep"]["report"]["assessment"][field], local[field])
+            self.assertEqual(hit[field], original[field])
         fewer = {k: v for k, v in body.items() if k not in ("sandbox", "events")}
         self.assertEqual(self.api("POST", route, writer["token"], fewer)[0], 409)
         refreshed = remote.request("POST", self.digest, self.sample.read_bytes(), True)
