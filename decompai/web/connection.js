@@ -21,6 +21,7 @@
     showError("");
     // The source label belongs to the open report, even when the next scan changes mode.
     if (!report) updateReport();
+    else showSharing();
   }
 
   function show(state) {

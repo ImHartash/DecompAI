@@ -394,7 +394,24 @@ body[data-configured] #connection-mode {
   #connection-open { padding: 7px; font-size: 12px; }
 }
 
-body:not([data-remote]) #history-tab { display:none }
+body:not([data-remote]) #history-tab, body:not([data-remote]) #hash-search { display:none }
+#hash-search, #deep-sharing { display:flex; gap:12px; align-items:center; flex-wrap:wrap; margin-top:16px; font-size:14px }
+#hash-search label { color:var(--muted) }
+#hash-input { flex:1 1 270px; min-width:0; color:var(--ink); background:var(--bg); border:1px solid var(--edge);
+  padding:10px 12px; font:13px var(--mono) }
+#hash-input:focus { outline:1px solid var(--accent) }
+#deep-sharing, #history-content .publish-preview { padding:18px; border:1px solid var(--edge); background:var(--panel) }
+#deep-sharing strong { margin-right:auto }
+#deep-sharing details { width:100%; overflow-wrap:anywhere; line-height:1.55 }
+#deep-sharing p { margin:8px 0 }
+#deep-sharing summary, #history-content summary { color:var(--accent); cursor:pointer }
+#history-content details { margin:16px 0 }
+#history-content .publish-preview button { color:var(--bg); background:var(--accent) }
+.stage-reason { overflow-wrap:anywhere }
+@media (max-width:600px) {
+  #hash-search > * { width:100% }
+  #deep-sharing button { flex:1 1 150px }
+}
 .tabs { overflow-x:auto }
 body[data-remote] .tab { white-space:nowrap; padding-inline:12px }
 #history-content { overflow-wrap:anywhere; line-height:1.55; font-size:14px }

@@ -159,15 +159,35 @@ class Handler(BaseHTTPRequestHandler):
                 return
             self.error(404, "Страница не найдена.")
 
-    def history(self, run_id, version, confirmation=None):
+    def lookup(self):
+        if self.headers.get("Origin") != "http://" + self.headers["Host"]:
+            return self.error(403, "Откройте локальный интерфейс.")
         if not self.server.analysis_slot.acquire(blocking=False):
             return self.error(409, "Дождитесь завершения текущего запроса.")
         try:
             profile = self.server.active_profile
             if not profile or self.headers.get("X-Connection-Version") != self.server.connection_version:
                 return self.error(409, "Проверьте подключение и обновите страницу.")
-            snapshot = self.server.reports.snapshot(run_id)
-            value = remote.history(profile, snapshot, version=version, confirmation=confirmation)
+            digest = self.headers.get("X-SHA256", "").strip().lower()
+            report = remote.lookup(digest, self.server.out, profile=profile)
+            self.reply(200, json.dumps(report, ensure_ascii=False).encode(), report_source="server_hit")
+        except ValueError as exc:
+            self.error(400, str(exc))
+        except (KeyError, TypeError, OSError, ArtifactStorageError):
+            self.error(400, "Не удалось открыть серверный отчёт.")
+        finally:
+            self.server.analysis_slot.release()
+
+    def history(self, run_id, version, confirmation=None, *, publish_deep=False):
+        if not self.server.analysis_slot.acquire(blocking=False):
+            return self.error(409, "Дождитесь завершения текущего запроса.")
+        try:
+            profile = self.server.active_profile
+            if not profile or self.headers.get("X-Connection-Version") != self.server.connection_version:
+                return self.error(409, "Проверьте подключение и обновите страницу.")
+            snapshot = self.server.reports.view(run_id)
+            value = remote.history(profile, snapshot, version=version, confirmation=confirmation,
+                                   out=self.server.out, publish_deep=publish_deep)
             self.reply(200, json.dumps(value, ensure_ascii=False).encode(),
                        download=version + ".json" if version else None)
         except ValueError as exc:
@@ -240,10 +260,14 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         if not self.local_request():
             return
+        if self.path == "/api/lookup":
+            return self.lookup()
         match = HISTORY.fullmatch(self.path)
         if match and not match[2]:
             if self.headers.get("Origin") != "http://" + self.headers["Host"]:
                 return self.error(403, "Требуется подтверждение в локальном интерфейсе.")
+            if "X-Confirm-Deep" in self.headers:
+                return self.history(*match.groups(), confirmation=self.headers["X-Confirm-Deep"], publish_deep=True)
             return self.history(*match.groups(), confirmation=self.headers.get("X-Confirm-Summary", ""))
         if self.path == "/api/connection":
             return self.configure()

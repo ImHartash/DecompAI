@@ -9,6 +9,8 @@ from typing import Literal
 from fastapi import HTTPException
 from pydantic import BaseModel, ConfigDict, Field
 
+from . import deep_share
+
 MAX_PREVIOUS = 5
 
 
@@ -33,6 +35,8 @@ def initialize(db):
             info TEXT NOT NULL, archive BLOB, UNIQUE(sha,run));
         CREATE INDEX IF NOT EXISTS revisions_by_sha ON revisions(sha,id);
         CREATE INDEX IF NOT EXISTS archived ON revisions(id) WHERE archive IS NOT NULL;
+        CREATE TABLE IF NOT EXISTS deep_reports (
+            sha TEXT PRIMARY KEY, info TEXT NOT NULL, payload BLOB NOT NULL);
         CREATE TABLE IF NOT EXISTS additions (
             id INTEGER PRIMARY KEY, sha TEXT NOT NULL, run TEXT NOT NULL,
             stage TEXT NOT NULL, author INTEGER NOT NULL, content TEXT NOT NULL,
@@ -99,7 +103,9 @@ def history(path, digest, ruleset):
                      for run, author, created, content in db.execute(
                          "SELECT run,author,created,content FROM additions WHERE sha=? ORDER BY id DESC",
                          (digest,))]
+        deep = db.execute("SELECT info FROM deep_reports WHERE sha=?", (digest,)).fetchone()
     return dict(sha256=digest, revisions=revisions, additions=additions, ruleset=ruleset,
+                shared_deep=json.loads(deep[0]) if deep else None,
                 outdated=revisions[0]["ruleset"] != ruleset)
 
 
@@ -146,6 +152,44 @@ def publish(path, digest, user, payload):
                        (digest, item.stage))
             saved += 1
         return {"saved": saved}
+
+
+def publish_deep(path, digest, author, raw):
+    try:
+        data = json.loads(raw)
+        deep_share.validate(data, digest)
+        normalized = deep_share.encode(data)
+        info = deep_share.describe(data, normalized)
+        compressed = zlib.compress(normalized, 1)
+    except (ValueError, KeyError, TypeError, RecursionError, AttributeError, OverflowError):
+        raise HTTPException(422, "Invalid deep report")
+    with closing(sqlite3.connect(path)) as db, db:
+        db.execute("BEGIN IMMEDIATE")
+        current = current_info(db, digest)
+        if current["run_id"] != info["base_run_id"]:
+            raise HTTPException(409, "Server version changed")
+        row = db.execute("SELECT info FROM deep_reports WHERE sha=?", (digest,)).fetchone()
+        if row:
+            previous = json.loads(row[0])
+            if previous["checksum"] == info["checksum"]:
+                return {"saved": 0}
+            if (any(stage not in info["stages"] or
+                    (status == "completed" and info["stages"][stage] != "completed")
+                    for stage, status in previous["stages"].items())
+                    or previous["code"] > info["code"]):
+                raise HTTPException(409, "Would lose published results")
+        info.update(author=author, created=db.execute("SELECT CURRENT_TIMESTAMP").fetchone()[0])
+        db.execute("INSERT OR REPLACE INTO deep_reports VALUES(?,?,?)",
+                   (digest, json.dumps(info), compressed))
+    return {"saved": 1}
+
+
+def with_deep(payload, info, compressed):
+    # Server findings, score, and stage statuses stay authoritative and unchanged.
+    if not compressed:
+        return payload
+    return b"".join((payload.rstrip()[:-1], b', "shared_deep":{"info":', info.encode(),
+                     b',"report":', zlib.decompress(compressed), b'}}'))
 
 
 def totals(path):

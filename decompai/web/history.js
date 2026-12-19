@@ -37,9 +37,9 @@
     const active = () => sequence === generation && report === source && !busy;
     const path = "/api/history/" + source.run_id;
     const headers = {"X-Connection-Version": document.body.dataset.connection};
-    async function request(suffix = "", confirmation) {
+    async function request(suffix = "", confirmation, deep = false) {
       const options = confirmation
-        ? {method: "POST", headers: {...headers, "X-Confirm-Summary": confirmation}} : {headers};
+        ? {method: "POST", headers: {...headers, [deep ? "X-Confirm-Deep" : "X-Confirm-Summary"]: confirmation}} : {headers};
       const response = await fetch(path + suffix, options);
       if (!response.ok) throw new Error((await response.json()).error || "История недоступна.");
       return suffix ? response.blob() : response.json();
@@ -73,8 +73,54 @@
           }));
         }
       }
-      box.append(element("h3", "Дополнения доверенных клиентов"),
-        element("p", "Эти данные показаны отдельно и не меняют вердикт сервера."));
+      const published = data.shared_deep;
+      const preview = data.deep_preview;
+      const describe = info => [
+        info.stages.ghidra && "Ghidra · функций " + info.functions + ", с кодом " + info.code,
+        info.stages.sandbox && "Песочница · событий " + info.events,
+        Object.values(info.stages).some(s => s !== "completed") && "Есть неполные этапы"
+      ].filter(Boolean).join("  /  ");
+      box.append(element("h3", "Что получат другие по SHA-256"));
+      const card = element("article");
+      card.append(element("strong", "Быстрый отчёт сервера уже доступен всем с ключом."));
+      if (published) {
+        card.append(element("p", describe(published)), element("p", "Опубликовал ключ #" + published.author +
+          " · " + published.created + " UTC. Вердикт сервера сохранён отдельно."));
+        if (source.shared_deep?.info.checksum !== published.checksum) {
+          card.append(button("Открыть опубликованный отчёт", () => {
+            byId("hash-input").value = source.sha256;
+            byId("hash-search").requestSubmit();
+          }));
+        }
+      } else {
+        card.append(element("p", "Углублённый отчёт ещё не опубликован."));
+      }
+      box.append(card);
+      if (!("shared_deep" in data)) {
+        box.append(element("p", "Этот сервер поддерживает только краткие сводки. Для обмена полными разборами обновите API."));
+      } else if (data.deep_error) {
+        box.append(element("p", data.deep_error));
+      } else if (!data.permissions.includes("publish")) {
+        box.append(element("p", "Публиковать разбор может владелец ключа Trusted. Читать опубликованные данные можно с вашей ролью."));
+      } else if (preview && preview.checksum !== published?.checksum) {
+        const offer = element("article", undefined, "publish-preview");
+        offer.append(element("strong", "На этом компьютере · " + formatSize(preview.size)),
+          element("p", describe(preview)),
+          element("p", "Вместе с разбором будут переданы находки, доказательства и локальная оценка. Код, строки, пути и события могут содержать конфиденциальные данные."));
+        offer.append(button(published ? "Обновить углублённый отчёт" : "Опубликовать углублённый отчёт", async () => {
+          if (!confirm("Передать данные разбора всем пользователям с ключом? Опубликованный разбор этого SHA-256 будет заменён. Сам файл не отправляется.")) return;
+          const result = await request("", preview.checksum, true);
+          if (active()) await load(result.saved ? "Опубликовано. Другие пользователи получат разбор при следующем поиске." : "Этот отчёт уже опубликован.");
+        }));
+        box.append(offer);
+      } else if (preview) {
+        box.append(element("p", "Этот углублённый отчёт уже опубликован."));
+      } else if (!published) {
+        box.append(element("p", "Сначала запустите «Углублённый анализ» на компьютере с Ghidra. Для журнала событий включите песочницу до запуска. Затем нажмите «Поделиться отчётом»."));
+      }
+      const summaries = element("details");
+      summaries.append(element("summary", data.additions.length ? "Краткие сводки · " + data.additions.length : "Опубликовать только счётчики и имена правил"),
+        element("p", "Здесь только счётчики и названия правил. Граф и события передаются через публикацию углублённого отчёта."));
       const hasNewSummary = data.preview.some(item => {
         const previous = data.additions.find(entry => entry.author === data.key_id &&
           entry.run_id === current.run_id && entry.stage === item.stage);
@@ -89,17 +135,18 @@
           const result = await request("", data.confirmation);
           if (active()) await load(result.saved ? "Опубликовано этапов · " + result.saved : "Такая сводка уже есть.");
         }));
-        box.append(card);
+        summaries.append(card);
+        summaries.open = !preview && !published;
       }
-      if (!data.additions.length) box.append(element("p", "Опубликованных сводок пока нет."));
       for (const entry of data.additions) {
         const card = element("article");
         const label = entry.run_id === current.run_id ? "Текущая версия" : "Прошлая версия";
         card.append(element("strong", summary(entry)), element("p", label + " · " + entry.run_id.slice(0, 8) +
           " · ключ #" + entry.author + " · " + entry.created + " UTC"));
-        box.append(card);
+        summaries.append(card);
       }
-      box.append(element("h3", "Серверные отчёты"));
+      if (hasNewSummary || data.additions.length) box.append(summaries);
+      box.append(element("h3", "История быстрых проверок"), element("p", "Архив содержит версии серверного анализа без клиентских дополнений."));
       data.revisions.forEach((entry, index) => {
         const card = element("article");
         const title = (index ? "Архив" : "Текущий") + " · " + (entry.created ? entry.created + " UTC" : "до обновления");

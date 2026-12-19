@@ -114,7 +114,7 @@ class ReportStore:
             raise ValueError("Некорректный идентификатор отчёта.")
         return self.out / run_id
 
-    def save(self, report):
+    def save(self, report, *, persist=True):
         """Publish the initial snapshot and both exports as one directory."""
         folder = self._folder(report["run_id"])
         if folder.exists():
@@ -124,7 +124,8 @@ class ReportStore:
             staging = Path(scratch) / "report"
             staging.mkdir(mode=0o700)
             (staging / "artifacts").mkdir(mode=0o700)
-            database.save_analysis(report)
+            if persist:
+                database.save_analysis(report)
             data = render(report, "report.json")
             (staging / "snapshot.json").write_bytes(data)
             (staging / "report.json").write_bytes(data)

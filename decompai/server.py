@@ -16,7 +16,7 @@ from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 
-from . import heuristics, report_history
+from . import deep_share, heuristics, report_history
 from .api_keys import KeyRegistry, NO_STORE, register_routes
 from .pipeline import analyze
 from .static_analysis.supervisor import MAX_BYTES
@@ -47,8 +47,10 @@ class Reports:
 
     def get(self, digest):
         with closing(sqlite3.connect(self.path)) as db:
-            row = db.execute("SELECT payload FROM reports WHERE sha256=?", (digest,)).fetchone()
-            return row[0] if row else None
+            row = db.execute("""SELECT r.payload, d.info, d.payload FROM reports r
+                                LEFT JOIN deep_reports d ON r.sha256=d.sha WHERE r.sha256=?""",
+                             (digest,)).fetchone()
+        return report_history.with_deep(*row) if row else None
 
     def scan(self, digest, sample, force, author):
         if not force:
@@ -65,7 +67,8 @@ class Reports:
         with closing(sqlite3.connect(self.path)) as db, db:
             if not report_history.save(db, digest, report, data, author, self.ruleset):
                 return result(data, "BYPASS")
-        return result(data, "MISS")
+            deep = db.execute("SELECT info,payload FROM deep_reports WHERE sha=?", (digest,)).fetchone()
+        return result(report_history.with_deep(data, *deep) if deep else data, "MISS")
 
 
 def result(data, status):
@@ -155,6 +158,28 @@ def create_app(root, token=None, *, keys_dir=None):
         keys.record(user["id"], "publish")
         response.headers.update(NO_STORE)
         return value
+
+    @app.post("/v1/reports/{sha256}/deep")
+    async def publish_deep(sha256: Digest, request: Request, response: Response, user=Depends(keys.user)):
+        """Attach a trusted Ghidra/Speakeasy report to an existing SHA-256, up to 12 MiB."""
+        await run_in_threadpool(keys.allow, user, "publish")
+        if request.headers.get("content-type", "").split(";")[0].strip().lower() != "application/json":
+            raise HTTPException(415, "Expected JSON")
+        size = upload_size(request, deep_share.MAX_BYTES)
+        if analysis.locked():
+            raise HTTPException(503, "Server busy", headers={"Retry-After": "5"})
+        async with analysis:
+            try:
+                raw = await asyncio.wait_for(request.body(), 30)
+            except asyncio.TimeoutError:
+                raise HTTPException(408)
+            if not size or len(raw) != size:
+                raise HTTPException(400, "Length mismatch")
+            await run_in_threadpool(keys.allow, user, "publish", consume=False)
+            value = await run_in_threadpool(report_history.publish_deep, reports.path, sha256, user["id"], raw)
+            keys.record(user["id"], "deep")
+            response.headers.update(NO_STORE)
+            return value
 
     @app.get("/v1/reports/{sha256}")
     def lookup(sha256: Digest, user=Depends(keys.user)):

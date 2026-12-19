@@ -154,3 +154,36 @@ test('stage labels separate missing indicators, optional analysis and absent res
   assert.match(h.run('analysisSource(report)'), /HIT.*локальная PostgreSQL/);
   assert.equal(h.run('stageInfo(report, "database_hash").status'), "completed");
 });
+
+test('partial stages explain the actual coverage limit and its downstream impact', () => {
+  const {run} = harness(async () => {});
+  run(`report = {
+    stages: {context:"partial", strings:"partial", imports:"partial", disassembly:"partial",
+             code_features:"partial", threat_classification:"partial", external_yara:"partial"},
+    pe: {disassembly: {gaps: {indirect:3, undecodable:1}}},
+    code_features: {limits:["decode_gaps","instructions"]},
+    limits:["Достигнут общий лимит анализа строк (100)."],
+    warnings:["Парсер сообщил о проблеме при обработке DIRECTORY_ENTRY_IMPORT", "Внешние YARA: предел совпадений."]
+  }`);
+  for (const [name, reason] of Object.entries({
+    context:/лимит анализа строк/, strings:/лимит анализа строк/, imports:/DIRECTORY_ENTRY_IMPORT/,
+    disassembly:/Косвенные.*3.*Нераспознанные.*1/, code_features:/пропуски декодирования.*лимит инструкций/,
+    threat_classification:/импорты.*код/, external_yara:/предел совпадений/
+  })) {
+    const stage = run('stageInfo(report, "' + name + '")');
+    assert.equal(stage.status, 'partial');
+    assert.match(stage.reason, reason);
+  }
+});
+
+test('published stages carry provenance without changing server coverage', () => {
+  const {run} = harness(async () => {});
+  run(`report = {stages:{ghidra:"skipped",sandbox:"skipped"}, shared_deep:{report:{
+    ghidra:{status:"partial",limits:["Лимит экспорта"]},sandbox:{status:"completed"}
+  }}}`);
+  assert.equal(run('stageInfo(report, "ghidra").reason'), 'Лимит экспорта');
+  assert.equal(run('stageInfo(report, "ghidra").status'), 'partial');
+  assert.equal(run('stageInfo(report, "sandbox").shared'), true);
+  assert.equal(run('stageInfo(report, "sandbox").status'), 'completed');
+  assert.equal(run('report.stages.ghidra'), 'skipped');
+});

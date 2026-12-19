@@ -6,7 +6,7 @@ import re
 import uuid
 from urllib.parse import urlsplit
 
-from . import __version__, connection
+from . import __version__, connection, deep_share
 from .pipeline import supplement_indicators
 from .report_store import ReportStore
 from .static_analysis.supervisor import MAX_BYTES
@@ -34,7 +34,7 @@ def _exchange(profile, method, path, body=None, force=False, *, check=False):
     headers = {"Authorization": "Bearer " + token, "Content-Type": "application/octet-stream"}
     if isinstance(body, dict):
         headers["Content-Type"] = "application/json"
-        body = json.dumps(body).encode()
+        body = deep_share.encode(body)
     if force:
         headers["X-Force-Reanalysis"] = "1"
     try:
@@ -48,6 +48,8 @@ def _exchange(profile, method, path, body=None, force=False, *, check=False):
             raise ValueError("Сервер отклонил ключ (HTTP 401). Проверьте персональный ключ.")
         if response.status == 403:
             raise ValueError("Ключ не разрешает эту операцию (HTTP 403).")
+        if response.status == 409 and path.endswith("/deep"):
+            raise ValueError("Версия изменилась или новый отчёт потеряет опубликованные данные. Обновите историю.")
         if response.status == 409:
             raise ValueError("Отчёт изменился. Откройте историю повторно.")
         if response.status == 429:
@@ -83,6 +85,18 @@ def request(method, digest, body=None, force=False, *, profile=None):
     if not isinstance(report, dict) or report.get("sha256") != digest:
         raise ValueError("SHA-256 ответа API не совпадает")
     report["server_cache"] = cache if cache in ("HIT", "MISS", "BYPASS") else "UNKNOWN"
+    return report
+
+
+def lookup(digest, out, *, profile):
+    """Fetch by hash alone. There is no sample to upload or check locally."""
+    if not re.fullmatch("[a-f0-9]{64}", digest):
+        raise ValueError("Введите SHA-256 из 64 шестнадцатеричных символов.")
+    report = request("GET", digest, profile=profile)
+    if report is None:
+        raise ValueError("На сервере нет отчёта для этого SHA-256. Нужна первая проверка файла.")
+    report.update(server_run_id=report["run_id"], run_id=uuid.uuid4().hex)
+    ReportStore(out).save(report, persist=False)
     return report
 
 
@@ -139,7 +153,7 @@ def preview(report, current):
     return result
 
 
-def history(profile, report, *, version=None, confirmation=None):
+def history(profile, report, *, version=None, confirmation=None, out=None, publish_deep=False):
     digest = report.get("sha256") or ""
     if not re.fullmatch("[a-f0-9]{64}", digest):
         raise ValueError("Нет SHA-256 для поиска на сервере.")
@@ -147,12 +161,29 @@ def history(profile, report, *, version=None, confirmation=None):
     suffix = "/versions/" + version if version else "/history"
     data, _ = _exchange(profile, "GET", path + suffix)
     if not data:
-        raise ValueError("История недоступна. Проверьте наличие отчёта и версию API.")
+        raise ValueError("На сервере нет этой версии. Сначала выполните быструю проверку в режиме «Сервер» и проверьте версию API.")
     if data.get("sha256") != digest or (version and data.get("run_id") != version):
         raise ValueError("Ответ сервера не соответствует запросу.")
     if version:
         return data
     current = data["revisions"][0]
+    if "shared_deep" in data and "publish" in data["permissions"] and (confirmation is None or publish_deep):
+        try:
+            deep = deep_share.build(report, current["run_id"], out)
+            if deep:
+                deep_share.validate(deep, digest)
+                info = deep_share.describe(deep)
+                if publish_deep:
+                    if not confirmation or confirmation != info["checksum"]:
+                        raise ValueError("Отчёт изменился. Откройте историю повторно.")
+                    return _exchange(profile, "POST", path + "/deep", deep)[0]
+                data["deep_preview"] = info
+        except (ValueError, KeyError, TypeError, AttributeError, OSError) as exc:
+            if publish_deep:
+                raise
+            data["deep_error"] = str(exc) if isinstance(exc, ValueError) else "Проверьте локальный журнал и отчёт."
+    if publish_deep:
+        raise ValueError("Нет доступа к публикации или углублённый отчёт недоступен.")
     stages = preview(report, current) if "publish" in data["permissions"] else []
     payload = dict(run_id=current["run_id"], stages=stages)
     checksum = hashlib.sha256(json.dumps(payload, sort_keys=True).encode()).hexdigest()

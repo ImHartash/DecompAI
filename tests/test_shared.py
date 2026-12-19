@@ -313,6 +313,72 @@ class SharedTests(unittest.TestCase):
             remote.history(profile, report, confirmation=history["confirmation"])
         self.assertEqual(len(remote.history(profile, report)["revisions"]), 2)
 
+    def test_deep_publication_and_hash_only_reader(self):
+        import json
+        from decompai import deep_share
+        from decompai.report_store import ReportStore
+        admin = (self.root / "cache" / "admin-token").read_text().strip()
+        url = os.environ["DECOMPAI_API_URL"]
+        writer = self.api("POST", "/v1/keys", admin, {"name": "Writer", "role": "trusted"})[1]
+        viewer = self.api("POST", "/v1/keys", admin, {"name": "Reader"})[1]
+        trusted = connection.Connection(url, writer["token"])
+        reader = connection.Connection(url, viewer["token"])
+        out = self.root / "client"
+        original = remote.request("POST", self.digest, self.sample.read_bytes())
+        route = "/v1/reports/" + self.digest + "/deep"
+        run = "b" * 32
+        events = out / "sandbox" / run / "events.jsonl"
+        events.parent.mkdir(parents=True)
+        event = {"seq": 1, "type": "file", "action": "open", "subject": "demo"}
+        events.write_text(json.dumps(event), encoding="utf8")
+        fn = dict(name="entry", rva=16, calls=[])
+        code = dict(status="completed", sample_sha256=self.digest, requested_rva=16,
+                    functions=[dict(fn, decompiled="return 0;")], log_tail="private-log")
+        deep = dict(status="completed", sample_sha256=self.digest, export_complete=True,
+                    process_completed=True, functions=[fn], function_details={"16": code},
+                    log_tail="private-log", call_graph={"nodes": [], "edges": []})
+        sandbox = dict(sha256=self.digest, run_id=run, status="completed", requested=True,
+                       event_count=1, saved_event_count=1, filename="private.exe", artifacts={"raw": "private"})
+        local = dict(sha256=self.digest, run_id="a"*32, stages=dict(ghidra="completed", sandbox="completed"),
+                     ghidra=deep, sandbox=sandbox, filename="private.exe", verdict="local assessment",
+                     findings=[], evidence=[])
+        data = remote.history(trusted, local, out=out)
+        self.assertNotIn("shared_deep", remote.request("GET", self.digest))
+        checksum = data["deep_preview"]["checksum"]
+        body = deep_share.build(local, original["run_id"], out)
+        self.assertNotIn("private", str(body))
+        self.assertEqual(self.api("POST", route, viewer["token"], body)[0], 403)
+        self.assertEqual(self.api("POST", route, writer["token"], dict(body, sha256="f"*64))[0], 422)
+        self.assertEqual(self.api("POST", route, writer["token"], dict(body, raw="x"))[0], 422)
+        self.assertEqual(self.api("POST", route, writer["token"], dict(body, events=[]))[0], 422)
+        with self.assertRaises(ValueError):
+            remote.history(trusted, local, out=out, confirmation="bad", publish_deep=True)
+        for saved in (1, 0):
+            reply = remote.history(trusted, local, out=out, confirmation=checksum, publish_deep=True)
+            self.assertEqual(reply["saved"], saved)
+        with patch("decompai.remote._exchange", wraps=remote._exchange) as calls, \
+                patch("decompai.database.save_analysis") as save:
+            result = remote.lookup(self.digest, out, profile=reader)
+            calls.assert_called_once_with(reader, "GET", "/v1/reports/" + self.digest, None, False)
+            save.assert_not_called()
+        self.assertEqual(result["verdict"], original["verdict"])
+        self.assertEqual(result["shared_deep"]["report"], body)
+        self.assertEqual(result["shared_deep"]["info"]["author"], writer["id"])
+        self.assertEqual(result["shared_deep"]["report"]["events"], [event])
+        self.assertEqual(ReportStore(out).view(result["run_id"])["shared_deep"], result["shared_deep"])
+        self.assertNotIn("deep_preview", remote.history(reader, result, out=out))
+        hit, _ = remote.scan(self.sample, out, "other.exe", profile=reader)
+        self.assertEqual(hit["shared_deep"], result["shared_deep"])
+        fewer = {k: v for k, v in body.items() if k not in ("sandbox", "events")}
+        self.assertEqual(self.api("POST", route, writer["token"], fewer)[0], 409)
+        refreshed = remote.request("POST", self.digest, self.sample.read_bytes(), True)
+        self.assertNotEqual(refreshed["run_id"], original["run_id"])
+        self.assertEqual(refreshed["shared_deep"], result["shared_deep"])
+        self.assertEqual(self.api("POST", route, writer["token"], body)[0], 409)
+        self.assertEqual(remote.request("GET", self.digest)["shared_deep"], result["shared_deep"])
+        with self.assertRaisesRegex(ValueError, "нет отчёта"):
+            remote.lookup("0"*64, out, profile=reader)
+
     def test_supplements_never_overwrite_completed_checks(self):
         import json
         import sqlite3
@@ -466,6 +532,8 @@ class SharedTests(unittest.TestCase):
                     self.assertIsNone(restarted.active_profile)
                     self.assertTrue(restarted.profile.paused)
                 version = state["version"]
+                self.assertEqual(self.api("POST", "/api/lookup", "unused", base=base, origin=base,
+                                          version=version)[0], 409)
                 self.assertEqual(scan(old)[0], 409)
                 self.assertEqual(switch("server", old)[0], 409)
                 for force in (False, True):
