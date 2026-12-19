@@ -138,3 +138,19 @@ test('a local database lookup takes precedence over the original server cache me
   await h.run('analyzeFiles([{name: "sample.exe", size: 10}])');
   assert.match(h.run('analysisSource(report)'), /Локальная база PostgreSQL/);
 });
+
+test('stage labels separate missing indicators, optional analysis and absent results', () => {
+  const h = harness(async () => {});
+  h.run('report = {server_run_id: "one", stages: {ghidra: "skipped", sandbox: "skipped"}, database: {status: "disabled"}, ghidra: {reason: "Не запрошено"}, sandbox: {}}');
+  for (const stage of ["database_hash", "external_yara", "certificate_lookup"]) {
+    const info = h.run('stageInfo(report, "' + stage + '")');
+    assert.equal(info.status, "disabled");
+    assert.match(info.reason, /PostgreSQL/);
+  }
+  assert.equal(h.run('stageInfo(report, "imports").status'), "missing");
+  assert.equal(h.run('stageInfo(report, "ghidra").reason'), "Не запрошено");
+  assert.match(h.run('stageInfo(report, "sandbox").reason'), /углублённым/);
+  h.run('report.indicator_source = "local"; report.server_cache = "HIT"; report.stages.database_hash = "completed"');
+  assert.match(h.run('analysisSource(report)'), /HIT.*локальная PostgreSQL/);
+  assert.equal(h.run('stageInfo(report, "database_hash").status'), "completed");
+});

@@ -6,7 +6,8 @@ from importlib.metadata import PackageNotFoundError, version
 from pathlib import Path
 
 from . import __version__, call_graph, database, ghidra, heuristics
-from .classifier import classify, decide
+from .classifier import add_evidence, add_finding, classify, decide
+from .static_analysis.pe import locate
 from .correlation.observations import correlate
 from .correlation.trace import read_trace
 from .dynamic_analysis import sandbox_status
@@ -159,10 +160,60 @@ def analyze(path, out, static_only=False, trace_path=None, *, display_name=None,
     context_checks.inspect(report)
     threats.inspect(report)
     correlate(report)
+    _finalize(report, sandbox, static_only)
+    return report, ReportStore(out).save(report)
+
+
+def _finalize(report, sandbox, static_only):
     classify(report)
     report["heuristic"] = heuristics.score(report)
     report["verdict"], report["route"], report["reason"] = decide(report)
     if not sandbox:
         report["sandbox"] = sandbox_status(report["route"], static_only)
-        stages["sandbox"] = report["sandbox"]["status"]
-    return report, ReportStore(out).save(report)
+        report["stages"]["sandbox"] = report["sandbox"]["status"]
+
+
+def _append_yara(report, matches):
+    """Attach worker findings without changing IDs already used by the shared report."""
+    report["stages"]["external_yara"] = matches["stages"]["external_yara"]
+    report["warnings"].extend(matches["warnings"])
+    report["limits"].extend(matches["limits"])
+    refs = {}
+    for item in matches["evidence"]:
+        original = item.pop("id")
+        if "offset" in item:
+            item.update(locate(item["offset"], report["pe"].get("sections", [])))
+        refs[original] = add_evidence(report, **item)
+    for finding in matches["findings"]:
+        finding.pop("id")
+        evidence = [refs[key] for key in finding.pop("evidence_ids")]
+        add_finding(report, refs=evidence, **finding)
+
+
+def supplement_indicators(report, body):
+    """Complete an unconfigured server's quick report against the client's indicator DB."""
+    if report.get("database", {}).get("status") != "disabled":
+        return
+    stages = report["stages"]
+    if any(key in stages for key in ("database_hash", "external_yara", "certificate_lookup")):
+        return
+    with tempfile.TemporaryDirectory(prefix="decompai-indicators-") as tmp:
+        directory = Path(tmp)
+        database.prepare(report, directory)
+        if report["database"]["status"] == "disabled":
+            return
+        report["indicator_source"] = "local"
+        if (directory / "external.yarc").is_file():
+            try:
+                sample = directory / "sample.bin"
+                sample.write_bytes(body)
+                matches = parse_in_worker(sample, report["sha256"], directory, yara_only=True)
+                _append_yara(report, matches)
+            except (OSError, RuntimeError, ValueError):
+                stages["external_yara"] = "failed"
+                report["warnings"].append("Не удалось выполнить локальную проверку YARA.")
+    database.apply_hash_match(report)
+    database.match_certificates(report)
+    if stages.get("static") == "completed" and stages.get("external_yara") in ("failed", "partial"):
+        stages["static"] = "partial"
+    _finalize(report, sandbox=False, static_only=False)

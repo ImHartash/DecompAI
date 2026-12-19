@@ -56,6 +56,8 @@ def describe(report):
         lines.append(f"Семейство: {safe(family['name'])} | уверенность: {family['confidence']} | "
                      + ", ".join(family["finding_ids"]))
     db = report.get("database", {})
+    if report.get("indicator_source") == "local":
+        lines.append("Источник индикаторов: локальная PostgreSQL.")
     if db:
         lines.append("База индикаторов: " + db.get("status", "disabled")
                      + " | сохранение: " + db.get("storage", "skipped"))

@@ -49,7 +49,7 @@ def snapshot(source, target):
     return digest.hexdigest(), size
 
 
-def parse_in_worker(sample, digest, directory, trace=None, *, retry=False, trace_blocks=False):
+def parse_in_worker(sample, digest, directory, trace=None, *, retry=False, trace_blocks=False, yara_only=False):
     result = directory / RESULT_FILE
     result.unlink(missing_ok=True)
     # Load the same project as the parent, including when launched from a checkout.
@@ -59,6 +59,8 @@ def parse_in_worker(sample, digest, directory, trace=None, *, retry=False, trace
                  "runpy.run_module('decompai.static_analysis.worker',run_name='__main__',alter_sys=True)")
     command = [sys.executable, "-I", "-c", bootstrap, str(package_root),
                str(sample), digest, str(result)]
+    if yara_only:
+        command.append("--yara-only")
     if trace is not None:
         trace_file = directory / "trace.json"
         trace_file.write_text(json.dumps(trace), encoding="utf-8")

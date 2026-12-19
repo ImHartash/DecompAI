@@ -92,6 +92,8 @@ def main():
         print("Общий сервер", report["server_cache"], "· server_run_id", safe(report["server_run_id"]))
     else:
         print("Новый локальный анализ · run_id", safe(report["run_id"]))
+    if report.get("indicator_source") == "local":
+        print("Источник индикаторов — локальная PostgreSQL.")
     print(report["verdict"], "—", safe(report["reason"]))
     if report.get("classes"):
         print("Типы угроз (гипотезы): " + "; ".join(

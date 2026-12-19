@@ -57,7 +57,9 @@ class Reports:
             report, _ = analyze(sample, Path(tmp) / "out")
         data = json.dumps(report, ensure_ascii=False).encode()
         if (report["sha256"] != digest or report.get("static_error")
-                or report["stages"]["static"] == "failed"):
+                or report.get("database", {}).get("status") == "failed"
+                or any(report["stages"].get(stage) == "failed"
+                       for stage in ("static", "external_yara", "certificate_lookup"))):
             return result(data, "BYPASS")
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("INSERT OR REPLACE INTO reports VALUES (?, ?)", (digest, data))

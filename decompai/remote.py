@@ -6,6 +6,7 @@ import uuid
 from urllib.parse import urlsplit
 
 from . import connection
+from .pipeline import supplement_indicators
 from .report_store import ReportStore
 from .static_analysis.supervisor import MAX_BYTES
 
@@ -87,4 +88,5 @@ def scan(path, out, filename, force=False, *, profile=None):
         report = request("POST", digest, body, force, profile=profile)
     report["server_run_id"] = report["run_id"]
     report.update(filename=filename, run_id=uuid.uuid4().hex)
+    supplement_indicators(report, body)
     return report, ReportStore(out).save(report)

@@ -325,6 +325,11 @@ def inspect(path, digest, checkpoint=None, trace=None, *, resume=False, trace_bl
 
 def main():
     sample, sha256, dest, *extra = sys.argv[1:]
+    if extra == ["--yara-only"]:
+        inspection = _Inspection(Path(sample), sha256, None, False)
+        inspection.external_yara()
+        StageResult("external_yara", None, inspection.report).publish(Path(dest))
+        return
     resume = bool(extra and extra[-1] == "--resume")
     if resume:
         extra.pop()

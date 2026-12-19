@@ -42,7 +42,7 @@ class SharedTests(unittest.TestCase):
             if not thread.is_alive() or time.monotonic() > deadline:
                 self.fail("Uvicorn did not start")
             time.sleep(0.01)
-        env = patch.dict(os.environ, DECOMPAI_API_URL="http://127.0.0.1:%d" % port,
+        env = patch.dict(os.environ, DECOMPAI_DB_CONFIG="", DECOMPAI_API_URL="http://127.0.0.1:%d" % port,
                          DECOMPAI_API_TOKEN="secret")
         env.start()
         self.addCleanup(env.stop)
@@ -320,3 +320,68 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(status, 200)
         self.assertIn('id="issue"', panel)
         self.assertNotIn(admin, panel)
+
+    def test_local_indicators_supplement_cached_report_without_changing_server(self):
+        import io
+        import json
+        import yara
+        from unittest.mock import MagicMock
+        from decompai import pipeline
+
+        original = remote.request("POST", self.digest, self.sample.read_bytes())
+        self.assertEqual(original["database"]["status"], "disabled")
+        cache = Reports(self.root / "cache")
+        before = cache.get(self.digest)
+        rules = yara.compile(source='rule FixtureMZ { strings: $s = "MZ" condition: $s at 0 }')
+        compiled = io.BytesIO()
+        rules.save(file=compiled)
+        bundle = {"compiled": compiled.getvalue(), "version": yara.__version__,
+                  "manifest": {"namespaces": {"default": "fixture.yar"}, "errors": []}}
+        db = MagicMock()
+        db.__enter__.return_value = db
+        db.execute.return_value.fetchone.side_effect = [{"source": "fixture"}, bundle]
+        with patch("decompai.database.analysis.configuration", return_value={}), \
+                patch("decompai.database.analysis.connect", return_value=db), \
+                patch("decompai.database.save_analysis"), \
+                patch("decompai.pipeline.parse_in_worker", wraps=pipeline.parse_in_worker) as worker, \
+                patch("decompai.remote.request", wraps=remote.request) as calls:
+            result, folder = remote.scan(self.sample, self.root / "client", "demo.exe")
+        calls.assert_called_once_with("GET", self.digest, profile=connection.load())
+        worker.assert_called_once()
+        self.assertTrue(worker.call_args.kwargs["yara_only"])
+        self.assertEqual(result["server_cache"], "HIT")
+        self.assertEqual(result["server_run_id"], original["run_id"])
+        self.assertEqual(result["indicator_source"], "local")
+        for stage in ("database_hash", "external_yara", "certificate_lookup"):
+            self.assertEqual(result["stages"][stage], "completed")
+        self.assertEqual(result["stages"]["ghidra"], "skipped")
+        self.assertEqual(result["stages"]["sandbox"], "skipped")
+        self.assertIn("DATABASE_SHA256", result["reason"])
+        self.assertEqual(cache.get(self.digest), before)
+        self.assertEqual(json.loads((folder / "report.json").read_bytes()), result)
+        ids = {ev["id"]: ev for ev in result["evidence"]}
+        self.assertEqual(len(ids), len(result["evidence"]))
+        match = next(f for f in result["findings"] if f["rule"] == "FixtureMZ")
+        self.assertEqual(ids[match["evidence_ids"][0]]["source"], "yara")
+        self.assertEqual(len(set(f["id"] for f in result["findings"])), len(result["findings"]))
+        with patch("decompai.database.prepare") as prepare:
+            pipeline.supplement_indicators(result, self.sample.read_bytes())
+            prepare.assert_not_called()
+
+    def test_unavailable_indicator_database_keeps_static_results(self):
+        from decompai import pipeline
+        result = remote.request("POST", self.digest, self.sample.read_bytes())
+        with patch("decompai.database.analysis.configuration", side_effect=ValueError), \
+                patch("decompai.pipeline.parse_in_worker") as worker:
+            pipeline.supplement_indicators(result, self.sample.read_bytes())
+        worker.assert_not_called()
+        self.assertEqual(result["database"]["status"], "failed")
+        self.assertEqual(result["stages"]["database_hash"], "failed")
+        self.assertEqual(result["stages"]["headers"], "completed")
+        self.assertTrue(result["warnings"])
+
+    def test_server_does_not_cache_indicator_failure(self):
+        with patch("decompai.database.analysis.configuration", side_effect=ValueError):
+            result = remote.request("POST", self.digest, self.sample.read_bytes())
+        self.assertEqual(result["server_cache"], "BYPASS")
+        self.assertIsNone(remote.request("GET", self.digest))

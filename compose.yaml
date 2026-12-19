@@ -5,6 +5,7 @@ services:
     ports:
       - "127.0.0.1:8787:8787"
     environment:
+      DECOMPAI_DB_CONFIG: /data/database.json
       DECOMPAI_CACHE_VERSION: ${DECOMPAI_CACHE_VERSION:-1}
     volumes:
       - reports:/data

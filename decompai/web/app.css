@@ -83,6 +83,7 @@ code, pre { font-family: var(--mono); }
 .section-title { padding: 0 0 12px; border-bottom: 1px solid var(--edge); }
 .stage-grid { display: grid; grid-template-columns: repeat(2,minmax(0,1fr)); column-gap: 32px; }
 .stage { display: flex; align-items: center; justify-content: space-between; gap: 15px; padding: 15px 4px; border-bottom: 1px solid #364038; font-size: 14px; }
+.stage-reason { display: block; font-size: 12px; line-height: 1.45; color: var(--muted); margin-top: 5px; }
 .stage code { color: var(--dim); font-size: 11px; margin-left: 8px; }
 .state { white-space: nowrap; display: inline-flex; align-items: center; gap: 7px; color: var(--muted); font-size: 12px; }
 .state b { border: 1px solid currentColor; border-radius: 50%; height: 15px; width: 15px; display: grid; place-content: center; font: 10px var(--mono); }

@@ -16,7 +16,8 @@ const stageNames = [
   ["sandbox", "Песочница Speakeasy", "Эмуляция"],
 ];
 const stateNames = {
-  waiting: ["·", "Ожидание"], skipped: ["–", "Пропущено"],
+  waiting: ["·", "Ожидание"], skipped: ["–", "Не запускалось"],
+  disabled: ["–", "Не настроено"], missing: ["?", "Нет данных"],
   completed: ["✓", "Выполнено"], partial: ["~", "Частично"], failed: ["!", "Ошибка"],
   timeout: ["!", "Лимит времени"], limit: ["!", "Остановлено по лимиту"], unavailable: ["–", "Недоступно"],
 };
@@ -88,13 +89,39 @@ function updateAnalyzeButton() {
   byId("sandbox-note").hidden = !sandbox;
 }
 
+const indicatorStages = new Set(["database_hash", "external_yara", "certificate_lookup"]);
+
+function stageInfo(result, key) {
+  if (!result) return {status: "waiting"};
+  const status = result.stages?.[key];
+  const db = result.database?.status;
+  if (indicatorStages.has(key) && !status) {
+    if (db === "disabled") return {status: "disabled", reason: result.server_run_id
+      ? "Сервер не использовал базу индикаторов, локальная PostgreSQL не настроена."
+      : "Для этой проверки нужна база индикаторов PostgreSQL."};
+    if (db === "failed") return {status: "unavailable", reason: "База индикаторов недоступна или набор правил неполный."};
+  }
+  if ((!status || status === "skipped") && key === "sandbox" && result.sandbox && !result.sandbox.requested)
+    return {status: status || "missing", reason: "Для эмуляции выберите песочницу перед углублённым анализом."};
+  if (!status || ["skipped", "failed", "unavailable", "timeout", "limit"].includes(status)) {
+    const reason = result[key]?.reason
+      || (result.static_error && "Статический анализ прерван.")
+      || (result.input_status !== "supported" && result.input_reason)
+      || (!status && "Статус этого этапа отсутствует в отчёте.");
+    return {status: status || "missing", reason};
+  }
+  return {status};
+}
+
 function showStages() {
   const rows = stageNames.map(([key, label, code]) => {
-    const status = report ? report.stages[key] || "skipped" : "waiting";
+    const {status, reason} = stageInfo(report, key);
     const [icon, name] = stateNames[status] || ["!", status];
     const row = element("div", undefined, "stage");
     const title = element("span", label);
-    title.append(element("code", code));
+    const local = indicatorStages.has(key) && report?.indicator_source === "local";
+    title.append(element("code", local ? code + " · локально" : code));
+    if (reason) title.append(element("small", reason, "stage-reason"));
     const badge = element("span", undefined, "state " + status);
     badge.append(element("b", icon), name);
     row.append(title, badge);
@@ -860,10 +887,11 @@ function analysisSource(result, shared, pending, deep) {
     return "Локальная база PostgreSQL · готовый отчёт без повторного анализа.";
   if (reportSource === "local_new" || !result.server_run_id)
     return "Новый локальный анализ · файл проверен на этом компьютере.";
-  if (result.server_cache === "HIT") return "Общий сервер · готовый отчёт из кэша (HIT).";
-  if (result.server_cache === "MISS") return "Общий сервер · выполнен новый анализ (MISS).";
-  if (result.server_cache === "BYPASS") return "Общий сервер · отчёт не сохранён в кэше (BYPASS).";
-  return "Источник отчёта — общий сервер.";
+  const extra = result.indicator_source === "local" ? " Индикаторы — локальная PostgreSQL." : "";
+  if (result.server_cache === "HIT") return "Общий сервер · готовый отчёт из кэша (HIT)." + extra;
+  if (result.server_cache === "MISS") return "Общий сервер · выполнен новый анализ (MISS)." + extra;
+  if (result.server_cache === "BYPASS") return "Общий сервер · отчёт не сохранён в кэше (BYPASS)." + extra;
+  return "Источник отчёта — общий сервер." + extra;
 }
 
 function updateReport(file) {
