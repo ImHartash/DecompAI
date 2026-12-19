@@ -66,7 +66,7 @@ class LocalServer(ThreadingHTTPServer):
 class Handler(BaseHTTPRequestHandler):
     timeout = 30
 
-    def reply(self, status, body, mime="application/json", download=None, *, report_created_at=None):
+    def reply(self, status, body, mime="application/json", download=None, *, report_created_at=None, report_source=None):
         self.send_response(status)
         self.send_header("Content-Type", mime + "; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
@@ -77,6 +77,8 @@ class Handler(BaseHTTPRequestHandler):
                          "base-uri 'none'; frame-ancestors 'none'; form-action 'none'")
         if download:
             self.send_header("Content-Disposition", f'attachment; filename="{download}"')
+        if report_source:
+            self.send_header("X-Report-Source", report_source)
         if report_created_at is not None:
             self.send_header("X-Report-Created-At", report_created_at.isoformat())
         self.end_headers()
@@ -226,6 +228,7 @@ class Handler(BaseHTTPRequestHandler):
         if not self.server.analysis_slot.acquire(blocking=False):
             return self.error(409, "Идёт другой анализ. Повторите загрузку после его завершения.")
         report_created_at = None
+        report_source = None
         try:
             # A different tab may have enabled uploads after this page was loaded.
             version = self.headers.get("X-Connection-Version")
@@ -263,9 +266,13 @@ class Handler(BaseHTTPRequestHandler):
                 elif shared:
                     report, _ = remote.scan(path, self.server.out, filename, force == "1",
                                             profile=self.server.profile)
+                    report_source = {"HIT": "server_hit", "MISS": "server_miss",
+                                     "BYPASS": "server_bypass"}.get(report.get("server_cache"), "server")
                 elif saved is not None:
                     report, report_created_at = saved
+                    report_source = "local_db"
                 else:
+                    report_source = "local_new"
                     report, _ = analyze(path, self.server.out, display_name=filename,
                                         deep=mode == "deep", sandbox=sandbox == "1",
                                         ghidra_session=self.server.ghidra_session)
@@ -280,7 +287,8 @@ class Handler(BaseHTTPRequestHandler):
             return self.error(500, "Внутренняя ошибка анализа.")
         finally:
             self.server.analysis_slot.release()
-        self.reply(200, json.dumps(report, ensure_ascii=False).encode(), report_created_at=report_created_at)
+        self.reply(200, json.dumps(report, ensure_ascii=False).encode(),
+                   report_created_at=report_created_at, report_source=report_source)
 
 
 def serve(port, out, open_browser=True, *, reuse_ghidra_project=False):

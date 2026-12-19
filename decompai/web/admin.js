@@ -10,7 +10,7 @@ async function api(method, suffix = "", data) {
   });
   if (response.status === 401) {
     logout();
-    throw new Error("Проверьте ключ администратора.");
+    throw new Error("Вход не выполнен.");
   }
   if (!response.ok) throw new Error("Запрос отклонён (HTTP " + response.status + "). Обновите список.");
   if (response.status !== 204) return response.json();
@@ -25,11 +25,10 @@ function clearToken() {
 
 function logout() {
   adminKey = "";
-  clearToken();
-  el("users").replaceChildren();
-  el("name").value = el("secret").value = el("error").textContent = "";
+  el("content").replaceChildren();
+  el("secret").value = el("error").textContent = "";
   el("login").hidden = false;
-  el("panel").hidden = el("logout").hidden = true;
+  el("logout").hidden = true;
 }
 
 async function run(action) {
@@ -88,31 +87,46 @@ el("signin").onsubmit = event => {
   }
   adminKey = el("secret").value.trim();
   el("secret").value = "";
-  run(refresh);
-};
-el("issue").onsubmit = event => {
-  event.preventDefault();
-  const name = el("name").value.trim();
-  if (!name) return el("name").focus();
   run(async () => {
-    const key = await api("POST", "", {name});
+    const response = await fetch("./view", {
+      headers: {Authorization: "Bearer " + adminKey}, redirect: "error", cache: "no-store"
+    });
+    if (!response.ok) throw new Error("Вход не выполнен.");
+    const view = await response.text();
     if (!adminKey) return;
-    el("issued-title").textContent = "Ключ для «" + key.name + "»";
-    el("token").value = key.token;
-    el("issued").dataset.id = key.id;
-    el("name").value = "";
-    el("issued").hidden = false;
-    el("issue").hidden = true;
+    const doc = new DOMParser().parseFromString(view, "text/html");
+    el("content").replaceChildren(doc.getElementById("panel"));
+    bindPanel();
     await refresh();
   });
 };
-el("copy").onclick = async () => {
-  try {
-    await navigator.clipboard.writeText(el("token").value);
-    el("copy").textContent = "Скопировано";
-  } catch { el("token").select(); }
-};
-el("close").onclick = clearToken;
+
+function bindPanel() {
+  el("issue").onsubmit = event => {
+    event.preventDefault();
+    const name = el("name").value.trim();
+    if (!name) return el("name").focus();
+    run(async () => {
+      const key = await api("POST", "", {name});
+      if (!adminKey) return;
+      el("issued-title").textContent = "Ключ для «" + key.name + "»";
+      el("token").value = key.token;
+      el("issued").dataset.id = key.id;
+      el("name").value = "";
+      el("issued").hidden = false;
+      el("issue").hidden = true;
+      await refresh();
+    });
+  };
+  el("copy").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(el("token").value);
+      el("copy").textContent = "Скопировано";
+    } catch { el("token").select(); }
+  };
+  el("close").onclick = clearToken;
+  el("reload").onclick = () => run(refresh);
+}
+
 el("logout").onclick = logout;
-el("reload").onclick = () => run(refresh);
 window.addEventListener("pagehide", logout);

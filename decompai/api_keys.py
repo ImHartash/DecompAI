@@ -2,6 +2,7 @@
 import hashlib
 import hmac
 import os
+import re
 import secrets
 import sqlite3
 from contextlib import closing
@@ -41,6 +42,13 @@ class KeyRegistry:
         if not secret:
             raise ValueError("Empty admin-token")
         self.admin_hash = fingerprint(secret)
+        route = directory / "admin-path"
+        if not route.exists():
+            with os.fdopen(os.open(route, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600), "w") as stream:
+                stream.write("/" + secrets.token_hex(24) + "/\n")
+        self.entry = route.read_text(encoding="ascii").strip()
+        if not re.fullmatch(r"/[0-9a-f]{48}/", self.entry):
+            raise ValueError("Invalid admin-path")
         self.path = directory / "keys.sqlite3"
         with closing(sqlite3.connect(self.path)) as db, db:
             db.execute("""CREATE TABLE IF NOT EXISTS api_keys (
@@ -62,29 +70,42 @@ class KeyRegistry:
 
     def admin(self, auth: HTTPAuthorizationCredentials = Depends(BEARER)):
         if not auth or not hmac.compare_digest(self.admin_hash, fingerprint(auth.credentials)):
-            raise HTTPException(401, "Admin key required", headers={"WWW-Authenticate": "Bearer"})
+            raise HTTPException(401, "Unauthorized", headers={"WWW-Authenticate": "Bearer"})
 
 
 def register_routes(app, keys):
+    private_headers = {**PAGE_HEADERS, "X-Robots-Tag": "noindex, nofollow, noarchive"}
+
     @app.get("/", include_in_schema=False)
-    @app.get("/admin", include_in_schema=False)
+    def about():
+        return Response((WEB / "about.html").read_bytes(), media_type="text/html", headers=PAGE_HEADERS)
+
+    @app.get("/about.css", include_in_schema=False)
+    def about_style():
+        return Response((WEB / "about.css").read_bytes(), media_type="text/css", headers=PAGE_HEADERS)
+
+    @app.get(keys.entry, include_in_schema=False)
+    def login():
+        return Response((WEB / "login.html").read_bytes(), media_type="text/html", headers=private_headers)
+
+    @app.get(keys.entry + "view", dependencies=[Depends(keys.admin)], include_in_schema=False)
     def panel():
-        return Response((WEB / "admin.html").read_bytes(), media_type="text/html", headers=PAGE_HEADERS)
+        return Response((WEB / "admin.html").read_bytes(), media_type="text/html", headers=private_headers)
 
-    @app.get("/admin.js", include_in_schema=False)
+    @app.get(keys.entry + "app.js", include_in_schema=False)
     def script():
-        return Response((WEB / "admin.js").read_bytes(), media_type="text/javascript", headers=PAGE_HEADERS)
+        return Response((WEB / "admin.js").read_bytes(), media_type="text/javascript", headers=private_headers)
 
-    @app.get("/admin.css", include_in_schema=False)
+    @app.get(keys.entry + "style.css", include_in_schema=False)
     def stylesheet():
-        return Response((WEB / "admin.css").read_bytes(), media_type="text/css", headers=PAGE_HEADERS)
+        return Response((WEB / "admin.css").read_bytes(), media_type="text/css", headers=private_headers)
 
     @app.get("/v1/me")
     def identify(response: Response, user=Depends(keys.user)):
         response.headers.update(NO_STORE)
         return user
 
-    @app.get("/v1/keys", dependencies=[Depends(keys.admin)])
+    @app.get("/v1/keys", dependencies=[Depends(keys.admin)], include_in_schema=False)
     def list_keys(response: Response):
         response.headers.update(NO_STORE)
         with closing(sqlite3.connect(keys.path)) as db:
@@ -92,7 +113,7 @@ def register_routes(app, keys):
             return [dict(row) for row in db.execute(
                 "SELECT id, name, created, revoked FROM api_keys ORDER BY id DESC")]
 
-    @app.post("/v1/keys", dependencies=[Depends(keys.admin)], status_code=201)
+    @app.post("/v1/keys", dependencies=[Depends(keys.admin)], status_code=201, include_in_schema=False)
     def issue(data: NewKey, response: Response):
         name = data.name.strip()
         if not name or not name.isprintable():
@@ -104,7 +125,7 @@ def register_routes(app, keys):
         response.headers.update(NO_STORE)
         return {"id": key_id, "name": name, "token": token}
 
-    @app.delete("/v1/keys/{key_id}", dependencies=[Depends(keys.admin)])
+    @app.delete("/v1/keys/{key_id}", dependencies=[Depends(keys.admin)], include_in_schema=False)
     def revoke(key_id: int):
         with closing(sqlite3.connect(keys.path)) as db, db:
             changed = db.execute("UPDATE api_keys SET revoked=CURRENT_TIMESTAMP "

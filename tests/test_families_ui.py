@@ -34,6 +34,7 @@ class UploadTests(unittest.TestCase):
         try:
             conn.request(method, path, body, headers or {})
             response = conn.getresponse()
+            self.report_source = response.getheader("X-Report-Source")
             return response.status, response.read()
         finally:
             conn.close()
@@ -44,6 +45,7 @@ class UploadTests(unittest.TestCase):
         status, data = self.request("POST", "/api/analyze", CONTROL, headers)
         self.assertEqual(status, 200)
         report = json.loads(data)
+        self.assertEqual(self.report_source, "local_new")
         self.assertEqual(report["filename"], filename)
         self.assertEqual(report["sha256"], hashlib.sha256(CONTROL).hexdigest())
         self.assertEqual(list(self.server.out.iterdir()), [self.server.out / report["run_id"]])
@@ -63,6 +65,7 @@ class UploadTests(unittest.TestCase):
                 patch("decompai.ui.analyze") as analyze:
             status, data = self.request("POST", "/api/analyze", body, headers)
             self.assertEqual(status, 200)
+            self.assertEqual(self.report_source, "local_db")
             self.assertEqual(json.loads(data), report)
             lookup.assert_called_once_with(digest, "file.exe", len(body), deep=True, sandbox=False)
             analyze.assert_not_called()

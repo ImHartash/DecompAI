@@ -11,7 +11,9 @@ svg { margin-right:12px }
 small,.brand span,svg,em,a:hover,summary { color:var(--lime); font-style:normal }
 small { font:13px monospace; text-transform:uppercase; letter-spacing:2px }
 a { color:var(--ink); text-decoration:none }
-#login { display:grid; grid-template-columns:1fr 1fr; gap:6%; align-items:center; padding:10vh 0 5vh }
+#login, #login:not([hidden]) ~ #error { max-width:410px; margin:0 auto }
+#login { padding-top:10vh }
+#signin h1 { font-size:42px; margin:0 }
 h1 { margin:20px 0; font-size:clamp(44px,6.6vw,82px); line-height:1; letter-spacing:-.06em }
 h2 { font-size:21px; letter-spacing:-.03em; margin-right:auto }
 p,footer,#count { color:var(--muted) }
@@ -27,7 +29,7 @@ button:hover { border-color:var(--lime) }
 button:disabled { opacity:.6; cursor:wait }
 :focus-visible { outline:2px solid var(--lime); outline-offset:3px }
 .primary { color:#0e1009; background:var(--lime); border:0; padding:14px 22px }
-#signin button { width:100%; margin:14px 0 22px }
+#signin button { width:100%; margin:18px 0 0 }
 details { font-size:14px }
 details p,#issued p { margin:12px 0 }
 code,#token { overflow-wrap:anywhere; font:14px/1.5 monospace }

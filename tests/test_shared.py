@@ -115,17 +115,20 @@ class SharedTests(unittest.TestCase):
             conn.request("POST", "/api/analyze", self.sample.read_bytes(),
                          {"Content-Type": "application/octet-stream", "X-File-Name": name + ".exe"})
             response = conn.getresponse()
+            self.source = response.getheader("X-Report-Source")
             return response.status, json.loads(response.read())
 
         with patch("decompai.ui.analyze") as local:
             status, first = submit("alice")
             self.assertEqual(status, 200)
             self.assertEqual(first["server_cache"], "MISS")
+            self.assertEqual(self.source, "server_miss")
             with patch("decompai.remote.request", wraps=remote.request) as calls:
                 status, second = submit("bob")
                 calls.assert_called_once_with("GET", self.digest, profile=connection.load())
             self.assertEqual(status, 200)
             self.assertEqual(second["server_cache"], "HIT")
+            self.assertEqual(self.source, "server_hit")
             self.assertEqual(first["server_run_id"], second["server_run_id"])
             self.assertNotEqual(first["run_id"], second["run_id"])
             os.environ["DECOMPAI_API_TOKEN"] = "invalid"
@@ -271,3 +274,49 @@ class SharedTests(unittest.TestCase):
                 self.assertFalse(connection.load().token)
             self.assertFalse(change({"disconnect": True})[1]["connected"])
             self.assertIsNone(connection.load())
+
+    def test_private_entry_and_public_page(self):
+        from http.client import HTTPConnection
+        from urllib.parse import urlsplit
+        from decompai.api_keys import KeyRegistry
+
+        target = urlsplit(os.environ["DECOMPAI_API_URL"])
+        directory = self.root / "cache"
+        path = (directory / "admin-path").read_text().strip()
+        admin = (directory / "admin-token").read_text().strip()
+        self.assertRegex(path, r"^/[a-f0-9]{48}/$")
+        self.assertEqual(KeyRegistry(directory).entry, path)
+        self.assertNotEqual(KeyRegistry(self.root / "other").entry, path)
+
+        def fetch(route, token=None):
+            client = HTTPConnection(target.hostname, target.port, timeout=5)
+            try:
+                headers = {"Authorization": "Bearer " + token} if token else {}
+                client.request("GET", route, headers=headers)
+                response = client.getresponse()
+                return response.status, response.read().decode(), response.headers
+            finally:
+                client.close()
+
+        for route in ("/", "/about.css", "/openapi.json", "/docs", "/redoc"):
+            status, public, _ = fetch(route)
+            self.assertEqual(status, 200)
+            self.assertNotIn(path, public)
+            self.assertNotIn("/v1/keys", public)
+            self.assertNotIn("admin-token", public)
+        self.assertIn("https://github.com/tommyHohland/DecompAI", fetch("/")[1])
+        for url in ("/admin", "/admin/", "/admin.js", "/admin.css"):
+            self.assertEqual(fetch(url)[0], 404)
+        status, login, headers = fetch(path)
+        self.assertEqual(status, 200)
+        self.assertEqual(headers["Cache-Control"], "no-store")
+        self.assertIn("noindex", headers["X-Robots-Tag"])
+        self.assertIn('type="password"', login)
+        for marker in ("admin", "администратор", "docker", "ключ", 'id="issue"'):
+            self.assertNotIn(marker, login.lower())
+        for token in (None, "secret", "wrong"):
+            self.assertEqual(fetch(path + "view", token)[0], 401)
+        status, panel, _ = fetch(path + "view", admin)
+        self.assertEqual(status, 200)
+        self.assertIn('id="issue"', panel)
+        self.assertNotIn(admin, panel)

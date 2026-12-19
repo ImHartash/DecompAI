@@ -1,34 +1,3 @@
-<!doctype html>
-<html lang="ru">
-<head>
-  <meta charset="utf-8">
-  <meta name="viewport" content="width=device-width, initial-scale=1">
-  <meta name="color-scheme" content="dark">
-  <title>Доступ к API · DecompAI</title>
-  <link rel="stylesheet" href="/admin.css">
-  <script defer src="/admin.js"></script>
-</head>
-<body>
-<header><div class="wrap bar">
-  <div class="brand"><svg viewBox="0 0 32 32" width="30" aria-hidden="true"><path fill="currentColor" d="M2 3h15l13 13-13 13H2v-8h12l5-5-5-5H2z"/></svg>decomp<span>[ai]</span></div>
-  <a href="/docs" target="_blank" rel="noopener noreferrer">API ↗</a>
-  <button id="logout" hidden>Выйти</button>
-</div></header>
-<main class="wrap">
-  <div id="login">
-    <section class="intro">
-      <small>DecompAI / Сервер</small>
-      <h1>Доступ<br>к <em>анализу.</em></h1>
-      <p>Выпускайте персональные ключи и управляйте доступом к общим отчётам.</p>
-    </section>
-    <form id="signin" class="card">
-      <h2>Вход администратора</h2>
-      <label for="secret">Ключ администратора</label>
-      <input id="secret" type="password" maxlength="256" placeholder="admin_…" required autocomplete="off">
-      <button class="primary">Открыть панель →</button>
-      <details><summary>Где найти ключ?</summary><p>В каталоге проекта на сервере выполните</p><code>docker compose exec -T api cat /data/admin-token</code></details>
-    </form>
-  </div>
   <section id="panel" hidden>
     <small>Управление доступом</small>
     <h1>Ключи <em>API.</em></h1>
@@ -45,8 +14,3 @@
     <div class="row"><h2>Пользователи <span id="count"></span></h2><button id="reload">Обновить</button></div>
     <div id="users"></div>
   </section>
-  <p id="error" role="alert"></p>
-  <footer>Ключ администратора действует только в панели. Для проверки файла откройте DecompAI на своём компьютере и нажмите «Подключение».</footer>
-</main>
-</body>
-</html>

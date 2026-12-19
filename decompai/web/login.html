@@ -1,0 +1,29 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Вход · DecompAI</title>
+  <link rel="stylesheet" href="./style.css">
+  <script defer src="./app.js"></script>
+</head>
+<body>
+<header><div class="wrap bar">
+  <div class="brand"><svg viewBox="0 0 32 32" width="30" aria-hidden="true"><path fill="currentColor" d="M2 3h15l13 13-13 13H2v-8h12l5-5-5-5H2z"/></svg>decomp<span>[ai]</span></div>
+  <button id="logout" hidden>Выйти</button>
+</div></header>
+<main class="wrap">
+  <div id="login">
+    <form id="signin" class="card">
+      <h1>Вход</h1>
+      <label for="secret">Пароль</label>
+      <input id="secret" type="password" maxlength="256" required autocomplete="off" autofocus>
+      <button class="primary">Войти →</button>
+    </form>
+  </div>
+  <div id="content"></div>
+  <p id="error" role="alert"></p>
+</main>
+</body>
+</html>

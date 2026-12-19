@@ -90,6 +90,8 @@ def main():
         parser.exit(2, "Не удалось записать отчёт: " + safe(exc) + "\n")
     if report.get("server_run_id"):
         print("Общий сервер", report["server_cache"], "· server_run_id", safe(report["server_run_id"]))
+    else:
+        print("Новый локальный анализ · run_id", safe(report["run_id"]))
     print(report["verdict"], "—", safe(report["reason"]))
     if report.get("classes"):
         print("Типы угроз (гипотезы): " + "; ".join(

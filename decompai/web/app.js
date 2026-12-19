@@ -22,6 +22,7 @@ const stateNames = {
 };
 let report = null;
 let savedReportDate = null;
+let reportSource = null;
 let busy = false;
 let selectedFile = null;
 let deepMode = false;
@@ -217,6 +218,9 @@ function showDetails() {
   const properties = report.properties || {};
   const pe = properties.pe || report.pe;
   const values = [
+    ["Источник отчёта", analysisSource(report, false, false, false)],
+    ["ID отчёта на компьютере", report.run_id],
+    ...(report.server_run_id ? [["ID анализа на сервере", report.server_run_id]] : []),
     ["Имя", report.filename], ["SHA-256", report.sha256 || "Не вычислен"],
     ["SHA-1", properties.hashes?.sha1 || "—"], ["MD5", properties.hashes?.md5 || "—"],
     ["Тип содержимого", properties.content_type || "—"],
@@ -852,7 +856,10 @@ function analysisSource(result, shared, pending, deep) {
   if (!result) return shared
     ? "Быстрый анализ отправляет SHA-256 и при необходимости файл на общий сервер."
     : "Локальный режим. Нажмите «Подключение», чтобы использовать общий сервер.";
-  if (!result.server_run_id) return "Источник отчёта — этот компьютер.";
+  if (reportSource === "local_db" || savedReportDate)
+    return "Локальная база PostgreSQL · готовый отчёт без повторного анализа.";
+  if (reportSource === "local_new" || !result.server_run_id)
+    return "Новый локальный анализ · файл проверен на этом компьютере.";
   if (result.server_cache === "HIT") return "Общий сервер · готовый отчёт из кэша (HIT).";
   if (result.server_cache === "MISS") return "Общий сервер · выполнен новый анализ (MISS).";
   if (result.server_cache === "BYPASS") return "Общий сервер · отчёт не сохранён в кэше (BYPASS).";
@@ -940,6 +947,7 @@ async function analyzeFiles(files, mode = "quick", force = false) {
     const result = await response.json();
     if (!response.ok) throw new Error(result.error || "Ошибка анализа.");
     report = result;
+    reportSource = response.headers?.get("X-Report-Source") || null;
     savedReportDate = response.headers?.get("X-Report-Created-At") || null;
     reportMode = savedReportDate && result.ghidra?.export_complete ? "deep" : mode;
     if (mode === "deep") usePanel(useSandbox ? "sandbox-panel" : "ghidra-panel");

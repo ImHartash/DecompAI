@@ -127,5 +127,14 @@ test('report source distinguishes a server cache hit from local analysis', () =>
   assert.match(h.run('analysisSource(null, false, false, false)'), /Подключение/);
   assert.match(h.run('analysisSource({server_run_id: "one", server_cache: "HIT"}, true)'), /HIT/);
   assert.match(h.run('analysisSource({server_run_id: "two", server_cache: "MISS"}, true)'), /MISS/);
-  assert.match(h.run('analysisSource({}, true, false, true)'), /этот компьютер/);
+  assert.match(h.run('analysisSource({}, true, false, true)'), /Новый локальный анализ/);
+});
+
+test('a local database lookup takes precedence over the original server cache metadata', async () => {
+  const h = harness(async () => ({
+    ok: true, headers: {get: name => name === "X-Report-Source" ? "local_db" : null},
+    json: async () => ({server_run_id: "one", server_cache: "MISS"})
+  }));
+  await h.run('analyzeFiles([{name: "sample.exe", size: 10}])');
+  assert.match(h.run('analysisSource(report)'), /Локальная база PostgreSQL/);
 });

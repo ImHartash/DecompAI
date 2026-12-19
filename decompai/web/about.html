@@ -1,0 +1,60 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>DecompAI · Статический анализ EXE и DLL</title>
+  <meta name="description" content="DecompAI разбирает файлы Windows без запуска, показывает структуру PE, импорты и подозрительные участки кода.">
+  <link rel="stylesheet" href="/about.css">
+</head>
+<body>
+  <header>
+    <div class="brand"><svg viewBox="0 0 32 32" width="32" aria-hidden="true"><path fill="currentColor" d="M2 3h15l13 13-13 13H2v-8h12l5-5-5-5H2z"/></svg>decomp<span>[ai]</span></div>
+    <a href="https://github.com/tommyHohland/DecompAI"><svg width="20" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.7" aria-hidden="true"><path d="m8 6-6 6 6 6m8-12 6 6-6 6M14 3l-4 18"/></svg> GitHub ↗</a>
+  </header>
+  <main>
+    <section>
+      <div>
+        <div class="eyebrow">Windows PE &nbsp; / &nbsp; x86 · x64</div>
+        <h1>Что внутри<br><em>EXE и DLL?</em></h1>
+        <p>DecompAI разбирает файлы Windows без запуска. В отчёте видно, какие функции вызывает программа и почему отдельные участки кода требуют внимания.</p>
+        <a class="cta" href="https://github.com/tommyHohland/DecompAI">Открыть исходный проект <span>↗</span></a>
+      </div>
+      <svg class="art" viewBox="0 0 480 380" role="img" aria-label="Слои PE-файла — заголовки, код и данные">
+        <defs>
+          <pattern id="dots" width="18" height="18" patternUnits="userSpaceOnUse"><circle cx="2" cy="2" r="1" fill="#343a33"/></pattern>
+          <pattern id="bits" width="20" height="16" patternUnits="userSpaceOnUse"><path d="M0 0h8v6H0zM10 8h5v6h-5z" fill="#687368"/></pattern>
+          <g id="layer"><path d="M0 0h190v154H0z" fill="#181e19" stroke="#828e80" stroke-width="1.6"/></g>
+        </defs>
+        <rect width="480" height="380" fill="url(#dots)"/>
+        <g stroke="#758172" stroke-dasharray="4 5"><path d="M48 91v172m171-243v173m139-101v170M187 162v171"/></g>
+        <g transform="matrix(.9 -.38 .9 .46 48 263)">
+          <use href="#layer"/><path fill="url(#bits)" d="M14 14h160v126H14z"/>
+        </g>
+        <g transform="matrix(.9 -.38 .9 .46 48 177)">
+          <use href="#layer"/>
+          <path stroke="#b0bcaa" stroke-width="5" d="M16 20h70m10 0h24M16 34h40m10 0h88M35 48h90M35 62h26m10 0h55M35 76h120M16 104h50m10 0h88M16 118h90M16 132h30"/>
+          <path stroke="#d4f53c" stroke-width="5" d="M136 62h27M35 90h65"/>
+        </g>
+        <g transform="matrix(.9 -.38 .9 .46 48 91)">
+          <path d="M0 0h190v154H0z" fill="#d4f53c" stroke="#e1ff80"/>
+          <path d="M14 14h162v126H14zM14 105h162M108 14v91" stroke="#526123" fill="none"/>
+          <text x="26" y="77" font-family="monospace" font-size="54" font-weight="bold" fill="#151a0c">PE</text>
+          <path d="M120 32h42m-42 12h42m-42 12h42m-42 12h42M27 121h60m9 0h35" stroke="#151a0c" stroke-width="4"/>
+        </g>
+        <g fill="#c2cbbc" font-family="monospace" font-size="14">
+          <text x="386" y="95">HEADER</text><text x="386" y="181">.text</text><text x="386" y="267">.data</text>
+        </g>
+        <path stroke="#a1ad9e" d="M359 91h19m-19 86h19m-19 86h19"/>
+      </svg>
+    </section>
+    <ol>
+      <li><b>01</b><h2>Структура файла</h2><p>Заголовки, секции и импорты показывают, как устроена программа.</p></li>
+      <li><b>02</b><h2>Признаки угроз</h2><p>Правила YARA и эвристики связывают находки со строками и инструкциями.</p></li>
+      <li><b>03</b><h2>Общий отчёт</h2><p>Команда может найти результат по SHA-256 и не загружать тот же файл повторно.</p></li>
+    </ol>
+  </main>
+  <footer>Исходный проект · <a href="https://github.com/tommyHohland/DecompAI">tommyHohland / DecompAI ↗</a></footer>
+</body>
+</html>
