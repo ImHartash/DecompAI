@@ -12,6 +12,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from . import deep_share
 
 MAX_PREVIOUS = 5
+PAGE_SIZE = 20
 
 
 class StageSummary(BaseModel):
@@ -160,6 +161,8 @@ def publish_deep(path, digest, author, raw):
         deep_share.validate(data, digest)
         normalized = deep_share.encode(data)
         info = deep_share.describe(data, normalized)
+        if "findings" in data["assessment"]:
+            info["findings"] = len(data["assessment"]["findings"])
         compressed = zlib.compress(normalized, 1)
     except (ValueError, KeyError, TypeError, RecursionError, AttributeError, OverflowError):
         raise HTTPException(422, "Invalid deep report")
@@ -194,6 +197,38 @@ def with_deep(payload, info, compressed):
 
 def totals(path):
     with closing(sqlite3.connect(path)) as db:
+        db.execute("BEGIN")
         return dict(files=db.execute("SELECT count(*) FROM reports").fetchone()[0],
+                    deep=db.execute("SELECT count(*) FROM deep_reports").fetchone()[0],
                     archived=db.execute("SELECT count(*) FROM revisions WHERE archive IS NOT NULL").fetchone()[0],
                     additions=db.execute("SELECT count(*) FROM additions").fetchone()[0])
+
+
+def catalog(path, prefix, before):
+    """Page by last successful save. Never read report or archive payloads here."""
+    where, params = [], []
+    if prefix:
+        where.append("sha256 >= ? AND sha256 < ?")
+        params.extend([prefix, prefix + "g"])
+    if before is not None:
+        where.append("rowid < ?")
+        params.append(before)
+    clause = " WHERE " + " AND ".join(where) if where else ""
+    # reports is written with INSERT OR REPLACE. A refresh moves the hash to the front.
+    with closing(sqlite3.connect(path)) as db:
+        db.execute("BEGIN")
+        page = db.execute("SELECT rowid, sha256 FROM reports" + clause +
+                          " ORDER BY rowid DESC LIMIT ?", (*params, PAGE_SIZE + 1)).fetchall()
+        if not page:
+            return dict(items=[], before=None)
+        items = {sha: dict(sha256=sha, revisions=[], deep=None) for _, sha in page[:PAGE_SIZE]}
+        digests = tuple(items)
+        marks = ",".join("?" for _ in digests)
+        fields = ("created", "author", "verdict", "score", "findings", "ruleset", "run_id")
+        for sha, raw in db.execute(f"SELECT sha,info FROM revisions WHERE sha IN ({marks}) ORDER BY sha,id DESC",
+                                   digests):
+            info = json.loads(raw)
+            items[sha]["revisions"].append({k: info.get(k) for k in fields})
+        for sha, raw in db.execute(f"SELECT sha,info FROM deep_reports WHERE sha IN ({marks})", digests):
+            items[sha]["deep"] = json.loads(raw)
+    return dict(items=list(items.values()), before=page[PAGE_SIZE - 1][0] if len(page) > PAGE_SIZE else None)

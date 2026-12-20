@@ -4,20 +4,23 @@ import hashlib
 import json
 import os
 import re
+import shutil
 import sqlite3
 import tempfile
+import threading
+import time
 from contextlib import closing
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Optional
 
 import uvicorn
-from fastapi import Depends, FastAPI, Header, HTTPException, Request, Response
+from fastapi import Depends, FastAPI, Header, HTTPException, Query, Request, Response
 from fastapi import Path as PathParam
 from fastapi.concurrency import run_in_threadpool
 from pydantic import ValidationError
 
 from . import deep_share, heuristics, report_history
-from .api_keys import KeyRegistry, NO_STORE, register_routes
+from .api_keys import KeyRegistry, NO_STORE, PAGE_HEADERS, WEB, register_routes
 from .pipeline import analyze
 from .static_analysis.supervisor import MAX_BYTES
 
@@ -113,10 +116,38 @@ def create_app(root, token=None, *, keys_dir=None):
             configured = bool(config) and Path(config).is_file()
         except OSError:
             configured = False
+        try:
+            usage = shutil.disk_usage(reports.path.parent)
+            disk = dict(total=usage.total, free=usage.free, used=usage.used)
+        except OSError:
+            disk = None
         return dict(**report_history.totals(reports.path), ruleset=reports.ruleset,
-                    db_configured=configured)
+                    db_configured=configured, disk=disk)
 
     register_routes(app, keys, stats)
+
+    snapshot_lock = threading.Lock()
+    snapshot = None
+    expires = 0
+
+    @app.get("/stats", include_in_schema=False)
+    def public_stats():
+        nonlocal snapshot, expires
+        with snapshot_lock:
+            if snapshot is None or time.monotonic() >= expires:
+                counts = report_history.totals(reports.path)
+                page = (WEB / "stats.html").read_text(encoding="utf-8")
+                for field in ("files", "deep", "archived", "additions"):
+                    page = page.replace("{{" + field + "}}", f"{counts[field]:,}".replace(",", " "))
+                snapshot = page.replace("{{utc}}", time.strftime("%Y-%m-%d · %H:%M UTC", time.gmtime()))
+                expires = time.monotonic() + 60
+            return Response(snapshot, media_type="text/html", headers=PAGE_HEADERS)
+
+    @app.get("/v1/keys/reports", dependencies=[Depends(keys.admin)], include_in_schema=False)
+    def list_reports(response: Response, prefix: str = Query("", pattern=r"^([a-fA-F0-9]{4,64})?$"),
+                     before: Optional[int] = Query(None, ge=1, le=2**63 - 1)):
+        response.headers.update(NO_STORE)
+        return report_history.catalog(reports.path, prefix.lower(), before)
 
     @app.get("/health")
     async def health():

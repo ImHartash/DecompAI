@@ -366,6 +366,9 @@ class SharedTests(unittest.TestCase):
         self.assertEqual(result["shared_deep"]["report"], body)
         self.assertEqual(result["shared_deep"]["info"]["author"], writer["id"])
         self.assertEqual(result["shared_deep"]["report"]["events"], [event])
+        catalog = self.api("GET", "/v1/keys/reports", admin)[1]["items"]
+        self.assertEqual(catalog[0]["deep"]["findings"], 5)
+        self.assertEqual(self.api("GET", "/v1/keys/stats", admin)[1]["deep"], 1)
         self.assertEqual(ReportStore(out).view(result["run_id"])["shared_deep"], result["shared_deep"])
         self.assertNotIn("deep_preview", remote.history(reader, result, out=out))
         hit, _ = remote.scan(self.sample, out, "other.exe", profile=reader)
@@ -575,6 +578,74 @@ class SharedTests(unittest.TestCase):
             finally:
                 ui.shutdown()
 
+    def test_private_catalog_and_public_counters(self):
+        import json
+        import sqlite3
+        from contextlib import closing
+        from urllib.request import urlopen
+        from decompai import report_history
+
+        root = self.root / "cache"
+        admin = (root / "admin-token").read_text().strip()
+        route = "/v1/keys/reports"
+        for role in ("viewer", "analyst", "trusted"):
+            token = self.api("POST", "/v1/keys", admin, {"role": role, "name": "private-key-name"})[1]["token"]
+            for path in (route, "/v1/keys/stats"):
+                self.assertEqual(self.api("GET", path, token)[0], 401)
+        for token in ("", "secret", "bad"):
+            self.assertEqual(self.api("GET", route, token)[0], 401)
+        self.assertEqual(self.api("GET", route, admin)[1], {"items": [], "before": None})
+        for query in ("prefix=xyz1", "prefix=abc", "prefix=" + "a"*65, "before=0", "before=" + "9"*21):
+            self.assertEqual(self.api("GET", route + "?" + query, admin)[0], 422)
+
+        path = root / "reports.sqlite3"
+        hashes = ["abcd" + f"{i:060x}" for i in range(22)]
+        with closing(sqlite3.connect(path)) as db, db:
+            db.executemany("INSERT INTO reports VALUES(?, ?)", [(h, b"legacy-payload") for h in hashes])
+            db.commit()
+            for n in range(2):
+                info = dict(run_id=str(n)*32, verdict="internal-verdict", stages={}, findings=[{"rule": "private-rule"}])
+                report_history.save(db, self.digest, info, json.dumps(info).encode(), 1, "private-ruleset")
+                db.commit()
+
+        page = self.api("GET", route, admin)[1]
+        self.assertEqual(len(page["items"]), 20)
+        newest = page["items"][0]
+        self.assertEqual(newest["sha256"], self.digest)
+        self.assertEqual([r["run_id"] for r in newest["revisions"]], ["1"*32, "0"*32])
+        self.assertNotIn("rules", newest["revisions"][0])
+        self.assertEqual(page["items"][1]["revisions"], [])
+        more = self.api("GET", route + "?before=" + str(page["before"]), admin)[1]
+        self.assertIsNone(more["before"])
+        self.assertEqual([r["sha256"] for r in page["items"] + more["items"]], [self.digest] + hashes[::-1])
+        match = self.api("GET", route + "?prefix=" + self.digest.upper(), admin)[1]
+        self.assertEqual(match["items"], [newest])
+        filtered = self.api("GET", route + "?prefix=ABCD", admin)[1]
+        self.assertEqual(filtered["items"][0]["sha256"], hashes[-1])
+        tail = self.api("GET", route + "?prefix=abcd&before=" + str(filtered["before"]), admin)[1]
+        self.assertEqual([x["sha256"] for x in tail["items"]], hashes[1::-1])
+        self.assertEqual(self.api("GET", route + "?prefix=ffff", admin)[1]["items"], [])
+
+        stats = self.api("GET", "/v1/keys/stats", admin)[1]
+        self.assertGreater(stats["disk"]["total"], 0)
+        self.assertGreaterEqual(stats["disk"]["free"], 0)
+        with patch("decompai.server.shutil.disk_usage", side_effect=OSError):
+            self.assertIsNone(self.api("GET", "/v1/keys/stats", admin)[1]["disk"])
+        with patch.object(report_history, "totals", wraps=report_history.totals) as totals:
+            for _ in range(2):
+                with urlopen(os.environ["DECOMPAI_API_URL"] + "/stats") as response:
+                    page = response.read().decode()
+                    self.assertIn("<strong>23</strong>", page)
+                    self.assertIn("<b>1</b>", page)
+                    for private in (self.digest, "abcd0000", admin, "private-", "internal-verdict", "{{", "disk"):
+                        self.assertNotIn(private, page)
+            totals.assert_called_once_with(path)
+            with patch("decompai.server.time", wraps=time) as clock:
+                clock.monotonic.return_value = time.monotonic() + 61
+                with urlopen(os.environ["DECOMPAI_API_URL"] + "/stats") as response:
+                    self.assertEqual(response.status, 200)
+                self.assertEqual(totals.call_count, 2)
+
     def test_private_entry_and_public_page(self):
         from http.client import HTTPConnection
         from urllib.parse import urlsplit
@@ -598,13 +669,14 @@ class SharedTests(unittest.TestCase):
             finally:
                 client.close()
 
-        for route in ("/", "/about.css", "/openapi.json", "/docs", "/redoc"):
+        for route in ("/", "/stats", "/about.css", "/openapi.json", "/docs", "/redoc"):
             status, public, _ = fetch(route)
             self.assertEqual(status, 200)
             self.assertNotIn(path, public)
             self.assertNotIn("/v1/keys", public)
             self.assertNotIn("admin-token", public)
         self.assertIn("https://github.com/tommyHohland/DecompAI", fetch("/")[1])
+        self.assertIn('href="/stats"', fetch("/")[1])
         for url in ("/admin", "/admin/", "/admin.js", "/admin.css"):
             self.assertEqual(fetch(url)[0], 404)
         status, login, headers = fetch(path)

@@ -1,0 +1,32 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Статистика проверок · DecompAI</title>
+  <link rel="stylesheet" href="/about.css">
+</head>
+<body>
+  <header>
+    <a class="brand" href="/"><svg viewBox="0 0 32 32" width="32" aria-hidden="true"><path fill="currentColor" d="M2 3h15l13 13-13 13H2v-8h12l5-5-5-5H2z"/></svg>decomp<span>[ai]</span></a>
+    <a href="/">← На главную</a>
+  </header>
+  <main class="stats">
+    <section>
+      <div>
+        <div class="eyebrow">Общий сервер / Статистика</div>
+        <h1>Проверенные<br><em>файлы</em></h1>
+        <p>Один SHA-256 учитывается один раз. Повторный анализ обновляет отчёт по тому же файлу.</p>
+      </div>
+      <div class="total"><strong>{{files}}</strong>Уникальные SHA-256 в базе</div>
+    </section>
+    <ol>
+      <li><b>{{deep}}</b><h2>Углублённые отчёты</h2><p>Файлы, для которых опубликован разбор Ghidra или результат эмуляции.</p></li>
+      <li><b>{{archived}}</b><h2>Архивные версии</h2><p>Сохранённые результаты прошлых проверок. До пяти на файл.</p></li>
+      <li><b>{{additions}}</b><h2>Краткие сводки</h2><p>Дополнения к отдельным этапам проверки от доверенных пользователей.</p></li>
+    </ol>
+  </main>
+  <footer>Данные на {{utc}} · Обновляются при посещении, не чаще раза в минуту.</footer>
+</body>
+</html>

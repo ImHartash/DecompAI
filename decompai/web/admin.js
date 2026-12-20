@@ -48,12 +48,134 @@ function node(tag, value) {
   return item;
 }
 
+function formatSpace(bytes) {
+  const units = ["Б", "КиБ", "МиБ", "ГиБ", "ТиБ", "ПиБ"];
+  let unit = 0;
+  while (bytes >= 1024 && unit < units.length - 1) {
+    bytes /= 1024;
+    unit++;
+  }
+  return bytes.toLocaleString("ru-RU", {maximumFractionDigits: 1}) + " " + units[unit];
+}
+
+function showDisk(disk) {
+  const meter = el("disk");
+  meter.hidden = !disk?.total;
+  if (meter.hidden) {
+    el("space").textContent = "Нет данных о свободном месте";
+    return;
+  }
+  meter.max = disk.total;
+  meter.value = disk.used;
+  el("space").textContent = "Свободно " + formatSpace(disk.free) + " из " + formatSpace(disk.total)
+    + " · занято " + Math.round(100 * disk.used / disk.total) + "%";
+}
+
+function revisionLine(version) {
+  return [version.created && version.created + " UTC", version.author && "ключ #" + version.author,
+    version.verdict, "находок " + (version.findings ?? "—"), "балл " + (version.score ?? "—"),
+    version.ruleset && "правила " + version.ruleset].filter(Boolean).join(" · ");
+}
+
+function reportRow(item) {
+  const row = document.createElement("article");
+  const heading = document.createElement("div");
+  heading.className = "row";
+  const copy = node("button", "Копировать");
+  const digest = node("code", item.sha256);
+  copy.onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(item.sha256);
+      copy.textContent = "Скопировано";
+    } catch {
+      window.getSelection().selectAllChildren(digest);
+      copy.textContent = "Ctrl+C";
+    }
+  };
+  heading.append(digest, copy);
+  row.append(heading);
+  const [current, ...older] = item.revisions;
+  const quick = node("p", "");
+  quick.append(node("strong", "Быстрый · "), current ? revisionLine(current) : "Отчёт без истории версий");
+  row.append(quick);
+  if (item.deep) {
+    const deep = item.deep;
+    const label = node("strong", "Углублённый · ");
+    label.className = "deep";
+    const line = node("p", "");
+    line.append(label, [deep.created + " UTC", "ключ #" + deep.author,
+      deep.findings != null && "находок " + deep.findings,
+      deep.stages.ghidra && "функций " + deep.functions,
+      deep.stages.sandbox && "событий " + deep.events,
+      current && deep.base_run_id !== current.run_id && "до последнего реанализа"].filter(Boolean).join(" · "));
+    row.append(line);
+  }
+  if (older.length) {
+    const history = document.createElement("details");
+    history.append(node("summary", "Предыдущие проверки · " + older.length));
+    for (const version of older) history.append(node("p", revisionLine(version)));
+    row.append(history);
+  }
+  return row;
+}
+
+function bindCatalog() {
+  async function load(prefix, cursors) {
+    const params = new URLSearchParams({prefix});
+    if (cursors.length) params.set("before", cursors[cursors.length - 1]);
+    el("report-status").textContent = "Загружаем проверки…";
+    el("reports").replaceChildren();
+    el("previous").hidden = el("next").hidden = true;
+    let data;
+    try {
+      data = await api("GET", "/reports?" + params);
+    } catch (error) {
+      if (adminKey) el("report-status").textContent = "Не удалось получить список проверок.";
+      throw error;
+    }
+    if (!adminKey) return;
+    el("reports").replaceChildren(...data.items.map(reportRow));
+    el("report-status").textContent = data.items.length
+      ? "Страница " + (cursors.length + 1) + " · Показано хешей " + data.items.length + " · Сначала новые"
+      : "Сохранённых проверок по этому запросу нет.";
+    el("previous").hidden = !cursors.length;
+    el("next").hidden = data.before === null;
+    el("previous").onclick = () => run(() => load(prefix, cursors.slice(0, -1)));
+    el("next").onclick = () => run(() => load(prefix, [...cursors, data.before]));
+  }
+  function search() {
+    if (el("search").reportValidity()) return load(el("digest").value, []);
+  }
+  function switchTab(reports) {
+    el("keys-view").hidden = reports;
+    el("reports-view").hidden = !reports;
+    el("keys-tab").setAttribute("aria-pressed", String(!reports));
+    el("reports-tab").setAttribute("aria-pressed", String(reports));
+    if (reports) run(search);
+  }
+  el("keys-tab").onclick = () => switchTab(false);
+  el("reports-tab").onclick = () => switchTab(true);
+  el("search").onsubmit = event => {
+    event.preventDefault();
+    run(search);
+  };
+  el("reset-search").onclick = () => {
+    el("digest").value = "";
+    run(search);
+  };
+  el("reload").onclick = () => run(async () => {
+    await refresh();
+    if (!el("reports-view").hidden) await search();
+  });
+}
+
 async function refresh() {
   const items = await api("GET");
   const stats = await api("GET", "/stats");
   if (!adminKey) return;
+  showDisk(stats.disk);
   const counts = stats.counts;
-  el("totals").textContent = "Отчётов " + stats.files + " · В архиве " + stats.archived +
+  el("totals").textContent = "Отчётов " + stats.files + " · Углублённых " + stats.deep + " · В архиве " + stats.archived +
     " · Дополнений " + stats.additions + " · Правила " + stats.ruleset +
     " · Конфигурация базы " + (stats.db_configured ? "найдена" : "отсутствует");
   el("activity").textContent = "С запуска · HIT " + (counts.HIT || 0) + " · MISS " + (counts.MISS || 0) +
@@ -158,7 +280,7 @@ function bindPanel() {
     } catch { el("token").select(); }
   };
   el("close").onclick = clearToken;
-  el("reload").onclick = () => run(refresh);
+  bindCatalog();
 }
 
 el("logout").onclick = logout;

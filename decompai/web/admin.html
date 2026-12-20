@@ -1,26 +1,49 @@
   <section id="panel" hidden>
-    <small>Управление доступом</small>
-    <h1>Ключи <em>API.</em></h1>
-    <p>Один ключ на человека. Все пользователи видят общие отчёты по SHA-256.</p>
-    <form id="issue" class="card">
-      <label for="name">Имя пользователя или устройства</label>
-      <div class="row"><input id="name" maxlength="64" required placeholder="Например, Анна · ноутбук">
-        <select id="role" aria-label="Роль нового ключа">
-          <option value="viewer">Viewer · чтение</option>
-          <option value="analyst">Analyst · загрузка</option>
-          <option value="trusted">Trusted · реанализ и дополнения</option>
-        </select>
-        <button class="primary">+ Создать ключ</button></div>
-      <p>Analyst может отправлять новые файлы. Trusted также обновляет отчёты и публикует углублённые разборы и сводки. Legacy сохраняет прежние права без публикации сводок.</p>
-    </form>
-    <div id="issued" class="card" hidden>
-      <h2 id="issued-title"></h2>
-      <p>Скопируйте ключ сейчас. Повторно посмотреть его нельзя. Передайте его владельцу по защищённому каналу.</p>
-      <div class="row"><input id="token" aria-label="Новый ключ" readonly><button id="copy">Скопировать</button><button id="close">Скрыть</button></div>
+    <div class="row heading">
+      <h1>Общий <em>сервер</em></h1>
+      <button id="reload">Обновить</button>
     </div>
-    <div class="row"><h2>Пользователи <span id="count"></span></h2><button id="reload">Обновить</button></div>
-    <div id="users"></div>
-    <section class="card"><h2>Сервер</h2><p id="totals"></p><p id="activity"></p>
-      <details><summary>Последние операции с момента запуска</summary><div id="events"></div></details>
+    <section class="card storage">
+      <div class="row"><strong>Диск с отчётами</strong><span id="space"></span></div>
+      <progress id="disk" aria-label="Занято на диске" hidden></progress>
+      <p id="totals"></p>
+      <details><summary>Активность с момента запуска</summary><p id="activity"></p><div id="events"></div></details>
+    </section>
+    <div class="row tabs" role="group" aria-label="Разделы">
+      <button id="keys-tab" aria-pressed="true" aria-controls="keys-view">Ключи API</button>
+      <button id="reports-tab" aria-pressed="false" aria-controls="reports-view">Проверки</button>
+    </div>
+    <div id="keys-view">
+      <p>Один ключ на человека. Все пользователи видят общие отчёты по SHA-256.</p>
+      <form id="issue" class="card">
+        <label for="name">Имя пользователя или устройства</label>
+        <div class="row"><input id="name" maxlength="64" required placeholder="Например, Анна · ноутбук">
+          <select id="role" aria-label="Роль нового ключа">
+            <option value="viewer">Viewer · чтение</option>
+            <option value="analyst">Analyst · загрузка</option>
+            <option value="trusted">Trusted · реанализ и дополнения</option>
+          </select>
+          <button class="primary">+ Создать ключ</button></div>
+        <p>Analyst может отправлять новые файлы. Trusted также обновляет отчёты и публикует углублённые разборы и сводки. Legacy сохраняет прежние права без публикации сводок.</p>
+      </form>
+      <div id="issued" class="card" hidden>
+        <h2 id="issued-title"></h2>
+        <p>Скопируйте ключ сейчас. Повторно посмотреть его нельзя. Передайте его владельцу по защищённому каналу.</p>
+        <div class="row"><input id="token" aria-label="Новый ключ" readonly><button id="copy">Скопировать</button><button id="close">Скрыть</button></div>
+      </div>
+      <h2>Пользователи <span id="count"></span></h2>
+      <div id="users"></div>
+    </div>
+    <section id="reports-view" hidden>
+      <form id="search">
+        <label for="digest">SHA-256 целиком или первые 4–64 символа</label>
+        <div class="row">
+          <input id="digest" type="search" pattern="[a-fA-F0-9]{4,64}" autocomplete="off" spellcheck="false" placeholder="Все сохранённые проверки">
+          <button class="primary">Найти</button><button type="button" id="reset-search">Сбросить</button>
+        </div>
+      </form>
+      <p id="report-status" role="status"></p>
+      <div id="reports"></div>
+      <div class="row pager"><button id="previous" hidden>← Назад</button><button id="next" hidden>Далее →</button></div>
     </section>
   </section>
